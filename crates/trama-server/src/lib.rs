@@ -13,8 +13,19 @@
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
 //! genérico de post: tradução é só de borda, nos dois sentidos.
+//!
+//! ActivityPub de entrada e entrega (ticket #9): `POST /ap/inbox` e
+//! `POST /ap/shared-inbox` com verificação obrigatória de HTTP Signature
+//! draft-cavage, cache de atores remotos, idempotência por id da
+//! atividade, Follow/Undo/Create/Like/Announce/Delete/Block virando
+//! grafo local e `UniversalReaction`; e o worker de entrega assinada
+//! sobre a mesma `federation_queue` do Webmention. Assinar é da
+//! identidade: sem chave carregada (`TRAMA_SECRETS_DIR`), o inbox
+//! verifica (chave pública remota basta) mas nada sai daqui.
 
 mod activitypub;
+mod ap_delivery;
+mod ap_inbox;
 mod fetch;
 mod webmention;
 
@@ -33,6 +44,9 @@ use trama_adapter_indieweb::{
 };
 use trama_storage_sqlite::SqliteStore;
 
+pub use ap_delivery::{
+    enqueue_accept, enqueue_entry_delivery, process_ap_due, profile_of as ap_profile_of, ApOutcome,
+};
 pub use fetch::{DnsResolver, FetchError, FetchResponse, GuardedFetcher, SystemResolver};
 pub use webmention::{enqueue_inbound, enqueue_outbound, process_due, Outcome, Reject};
 
@@ -44,6 +58,10 @@ pub struct AppState {
     /// Processar a fila em background ao receber webmention. Teste desliga
     /// para dirigir o worker manualmente e ser determinístico.
     pub spawn_worker: bool,
+    /// Chave da operadora para assinar a entrega ActivityPub, quando o
+    /// diretório de segredos foi configurado. Sem ela, o inbox verifica
+    /// normalmente e a entrega espera — anônima ela não sai.
+    pub signer: Option<trama_identity::ApSigner>,
 }
 
 /// Monta o roteador da face pública, com fetch de produção (anti-SSRF sem
@@ -58,6 +76,25 @@ pub fn router_with_fetcher(
     store: SqliteStore,
     fetcher: GuardedFetcher,
     spawn_worker: bool,
+) -> Router {
+    router_full(store, fetcher, spawn_worker, None)
+}
+
+/// Roteador completo, com a chave de assinatura da entrega ActivityPub.
+pub fn router_with_signer(
+    store: SqliteStore,
+    fetcher: GuardedFetcher,
+    spawn_worker: bool,
+    signer: Option<trama_identity::ApSigner>,
+) -> Router {
+    router_full(store, fetcher, spawn_worker, signer)
+}
+
+fn router_full(
+    store: SqliteStore,
+    fetcher: GuardedFetcher,
+    spawn_worker: bool,
+    signer: Option<trama_identity::ApSigner>,
 ) -> Router {
     Router::new()
         .route("/", get(home))
@@ -77,12 +114,15 @@ pub fn router_with_fetcher(
         .route("/ap/outbox", get(activitypub::outbox))
         .route("/ap/followers", get(activitypub::followers))
         .route("/ap/following", get(activitypub::following))
+        .route("/ap/inbox", post(ap_inbox::inbox))
+        .route("/ap/shared-inbox", post(ap_inbox::inbox))
         .route("/{collection}/{slug}", get(entry_page))
         .fallback(not_found)
         .with_state(Arc::new(AppState {
             store,
             fetcher,
             spawn_worker,
+            signer,
         }))
 }
 
@@ -98,6 +138,26 @@ pub fn spawn_queue_worker(store: SqliteStore, fetcher: GuardedFetcher) {
     tokio::spawn(async move {
         let now = trama_storage_sqlite::now_rfc3339();
         process_due(&store, &fetcher, &now, now_unix(), "webmention-worker").await;
+    });
+}
+
+/// Dispara uma passada do worker de entrega ActivityPub em background.
+pub fn spawn_ap_delivery(
+    store: SqliteStore,
+    fetcher: GuardedFetcher,
+    signer: trama_identity::ApSigner,
+) {
+    tokio::spawn(async move {
+        let now = trama_storage_sqlite::now_rfc3339();
+        process_ap_due(
+            &store,
+            &fetcher,
+            Some(&signer),
+            &now,
+            now_unix(),
+            "ap-delivery",
+        )
+        .await;
     });
 }
 

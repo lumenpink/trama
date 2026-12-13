@@ -16,6 +16,12 @@ trama-core = { path = "../trama-core" }
 # adapter IndieWeb: uma renderização só, dois vocabulários de borda.
 trama-adapter-indieweb = { path = "../trama-adapter-indieweb" }
 serde_json = "1.0"
+# HTTP Signatures (ticket #9): verificação RSA pública do ator remoto e
+# digest — cripto pura em Rust, sem OpenSSL. Assinar é da identidade.
+base64 = "0.22"
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json = "1.0"
+rand = "0.8"

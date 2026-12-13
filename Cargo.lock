@@ -2391,7 +2391,11 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 name = "trama-adapter-activitypub"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "rand 0.8.8",
+ "rsa",
  "serde_json",
+ "sha2",
  "trama-adapter-indieweb",
  "trama-core",
 ]
@@ -2440,8 +2444,10 @@ dependencies = [
  "axum",
  "rand 0.8.8",
  "reqwest",
+ "rsa",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "trama-adapter-activitypub",
  "trama-adapter-indieweb",

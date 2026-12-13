@@ -36,7 +36,13 @@ const OUTBOX_EXCLUDED_TYPES: &[&str] = &["bookmark"];
 /// vinculadas e afins moram em `extensions` até o cliente (#11) ter tela
 /// para elas; ausência é lista vazia, nunca erro.
 pub(crate) fn ap_profile(state: &AppState) -> Option<ApProfile> {
-    let profile = state.store.actor_profile().ok()??;
+    ap_profile_from_store(&state.store)
+}
+
+/// O mesmo perfil, direto do banco — quem monta atividade fora de uma
+/// requisição (entrega, CLI) usa este caminho.
+pub(crate) fn ap_profile_from_store(store: &crate::SqliteStore) -> Option<ApProfile> {
+    let profile = store.actor_profile().ok()??;
     let strings = |key: &str| -> Vec<String> {
         profile
             .extensions

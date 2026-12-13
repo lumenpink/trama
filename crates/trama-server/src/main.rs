@@ -7,14 +7,29 @@
 //!   fila uma vez, imprimindo o resultado por item.
 //! - `--process-webmentions`: processa os itens vencidos da fila uma vez.
 //!
-//! No modo servidor, um worker em background processa a fila a cada 30s
-//! (retry com backoff, verificação de menção recebida).
+//! ActivityPub (#9): a chave de assinatura mora no diretório de segredos
+//! (`TRAMA_SECRETS_DIR` ou `--secrets-dir`, o mesmo do setup de
+//! identidade). Sem ele, o servidor verifica inbox normalmente, mas a
+//! entrega fica na fila esperando chave — anônima ela não sai.
+//!
+//! - `--deliver-ap <slug>`: monta a atividade da entrada pelo adapter,
+//!   enfileira para as seguidoras aceitas e processa a entrega uma vez.
+//! - `--process-ap`: processa as entregas ActivityPub vencidas uma vez.
+//!
+//! No modo servidor, um worker em background processa as filas a cada 30s
+//! (verificação de webmention, retry de saída, entrega AP assinada).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use trama_server::{enqueue_outbound, process_due, router, GuardedFetcher};
+use trama_adapter_activitypub::entry_activity;
+use trama_adapter_indieweb::JoajuRenderer;
+use trama_identity::ApSigner;
+use trama_server::{
+    ap_profile_of, enqueue_entry_delivery, enqueue_outbound, process_ap_due, process_due,
+    router_with_signer, GuardedFetcher,
+};
 use trama_storage_sqlite::SqliteStore;
 
 fn now_unix() -> i64 {
@@ -24,13 +39,32 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// Carrega a chave da operadora do diretório de segredos, se configurado
+/// e legível. Falha vira aviso, não queda: a face pública e a verificação
+/// do inbox não dependem dela.
+fn load_signer(store: &SqliteStore, secrets_dir: Option<&PathBuf>) -> Option<ApSigner> {
+    let secrets_dir = secrets_dir?;
+    let profile = store.actor_profile().ok()??;
+    let key_id = profile.ap_key_id?;
+    match ApSigner::load(key_id, secrets_dir) {
+        Ok(signer) => Some(signer),
+        Err(error) => {
+            eprintln!("aviso: entrega ActivityPub sem assinatura ({error})");
+            None
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut db = std::env::var("TRAMA_DB").map(PathBuf::from).ok();
     let mut bind = std::env::var("TRAMA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_string());
+    let mut secrets_dir = std::env::var("TRAMA_SECRETS_DIR").map(PathBuf::from).ok();
     let mut send_slug: Option<String> = None;
+    let mut deliver_slug: Option<String> = None;
     let mut process_once = false;
+    let mut process_ap = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -40,19 +74,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     bind = value.clone();
                 }
             }
+            "--secrets-dir" => secrets_dir = iter.next().map(PathBuf::from),
             "--send-webmentions" => {
                 send_slug = iter.next().cloned();
                 if send_slug.is_none() {
                     return Err("--send-webmentions pede o slug da entrada".into());
                 }
             }
+            "--deliver-ap" => {
+                deliver_slug = iter.next().cloned();
+                if deliver_slug.is_none() {
+                    return Err("--deliver-ap pede o slug da entrada".into());
+                }
+            }
             "--process-webmentions" => process_once = true,
+            "--process-ap" => process_ap = true,
             other => return Err(format!("argumento desconhecido: {other}").into()),
         }
     }
     let db = db.ok_or("defina TRAMA_DB ou passe --db <caminho>")?;
     let store = SqliteStore::open(&db)?;
     let fetcher = GuardedFetcher::new();
+    let signer = load_signer(&store, secrets_dir.as_ref());
 
     if let Some(slug) = send_slug {
         let entry = store
@@ -63,6 +106,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{} webmention(s) enfileirada(s) para {slug}", ids.len());
         process_once = true;
     }
+    if let Some(slug) = deliver_slug {
+        let entry = store
+            .entry_by_slug(&slug)?
+            .ok_or_else(|| format!("entrada não encontrada: {slug}"))?;
+        let profile = ap_profile_of(&store)
+            .ok_or("sem perfil de actor: rode o setup de identidade primeiro")?;
+        let activity = entry_activity(&profile, &entry, &JoajuRenderer)?
+            .ok_or_else(|| format!("entrada {slug} não federa (tipo/visibilidade)"))?;
+        let now = trama_storage_sqlite::now_rfc3339();
+        let ids = enqueue_entry_delivery(&store, &entry, &activity, &now)?;
+        println!(
+            "{} entrega(s) ActivityPub enfileirada(s) para {slug}",
+            ids.len()
+        );
+        process_ap = true;
+    }
     if process_once {
         let now = trama_storage_sqlite::now_rfc3339();
         let outcomes = process_due(&store, &fetcher, &now, now_unix(), "cli").await;
@@ -72,17 +131,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if outcomes.is_empty() {
             println!("fila sem itens vencidos");
         }
+        if !process_ap {
+            return Ok(());
+        }
+    }
+    if process_ap {
+        let now = trama_storage_sqlite::now_rfc3339();
+        let outcomes =
+            process_ap_due(&store, &fetcher, signer.as_ref(), &now, now_unix(), "cli").await;
+        for (id, outcome) in &outcomes {
+            println!("{id}: {outcome:?}");
+        }
+        if outcomes.is_empty() {
+            println!("fila AP sem itens vencidos");
+        }
         return Ok(());
     }
 
-    // Worker da fila: verificação de webmention e retry de saída.
+    // Workers das filas: webmention (verificação e retry) e entrega AP.
     {
         let store = store.clone();
         let fetcher = fetcher.clone();
+        let signer = signer.clone();
         tokio::spawn(async move {
             loop {
                 let now = trama_storage_sqlite::now_rfc3339();
                 process_due(&store, &fetcher, &now, now_unix(), "webmention-worker").await;
+                if let Some(signer) = &signer {
+                    process_ap_due(
+                        &store,
+                        &fetcher,
+                        Some(signer),
+                        &now,
+                        now_unix(),
+                        "ap-worker",
+                    )
+                    .await;
+                }
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
         });
@@ -94,10 +179,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "trama-server ouvindo em http://{addr} (banco: {})",
         db.display()
     );
-    axum::serve(listener, router(store))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        router_with_signer(store, GuardedFetcher::new(), true, signer),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
     Ok(())
 }

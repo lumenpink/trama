@@ -66,6 +66,41 @@ pub fn now_rfc3339() -> String {
     rfc3339_from_unix(secs)
 }
 
+/// Inverso de [`rfc3339_from_unix`]: RFC 3339 UTC (`...Z`) para segundos
+/// Unix. `None` para formato fora do que o próprio Trama grava — quem
+/// compara TTL não deve aceitar data criativa de terceiro sem reclamar.
+pub fn unix_from_rfc3339(text: &str) -> Option<i64> {
+    let text = text.strip_suffix('Z')?;
+    let (date, time) = text.split_once('T')?;
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: i64 = date_parts.next()?.parse().ok()?;
+    let day: i64 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut time_parts = time.split(':');
+    let hour: i64 = time_parts.next()?.parse().ok()?;
+    let minute: i64 = time_parts.next()?.parse().ok()?;
+    let second: i64 = time_parts.next()?.parse().ok()?;
+    if time_parts.next().is_some()
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    // days_from_civil de Howard Hinnant, domínio público.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
 /// Converte segundos Unix para RFC 3339 UTC (algoritmo civil de Howard
 /// Hinnant, domínio público).
 pub fn rfc3339_from_unix(secs: i64) -> String {
@@ -89,7 +124,9 @@ pub fn rfc3339_from_unix(secs: i64) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueItem {
     pub id: String,
-    pub entry_id: String,
+    /// Entrada que originou a entrega. `None` em entrega sem entrada por
+    /// trás — o `Accept` de um Follow no ActivityPub (migração 4, #9).
+    pub entry_id: Option<String>,
     pub protocol: Protocol,
     /// Destino concreto da entrega: inbox/sharedInbox no ActivityPub, vazio
     /// quando o protocolo tem um destino só (relay, PDS, feed).
@@ -142,6 +179,27 @@ impl QueueStatus {
             }
         })
     }
+}
+
+/// Ator remoto ActivityPub cacheado (ticket #9): o mínimo para verificar
+/// assinatura, exibir quem reagiu e entregar — nada de grafo remoto inteiro.
+/// A chave pública mora aqui porque é pública; segredo nenhum passa perto.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteActor {
+    pub actor_uri: String,
+    pub inbox_url: String,
+    pub shared_inbox_url: Option<String>,
+    pub public_key_pem: String,
+    pub public_key_id: Option<String>,
+    /// Nome de exibição do documento do actor.
+    pub name: Option<String>,
+    /// `@usuario@dominio`, derivado de `preferredUsername` + host do id.
+    pub handle: Option<String>,
+    pub profile_url: Option<String>,
+    pub avatar_url: Option<String>,
+    /// Última busca de verdade do documento (TTL de 24h, ADR-004).
+    pub fetched_at: String,
+    pub updated_at: String,
 }
 
 /// Seguidora ActivityPub conhecida.
@@ -561,7 +619,7 @@ impl SqliteStore {
         let existing: Option<String> = conn
             .query_row(
                 "SELECT id FROM federation_queue
-                 WHERE entry_id = ?1 AND protocol = ?2 AND destination = ?3
+                 WHERE entry_id IS ?1 AND protocol = ?2 AND destination = ?3
                    AND status IN ('pending','sending','failed')",
                 params![item.entry_id, item.protocol.as_str(), item.destination],
                 |row| row.get(0),
@@ -672,6 +730,25 @@ impl SqliteStore {
         Ok(changed > 0)
     }
 
+    /// Devolve um item reclamado à fila **sem gastar a tentativa**: o claim
+    /// incrementa `attempts`, mas quem reclamou era o worker do protocolo
+    /// errado (a fila é uma só para IndieWeb e ActivityPub) ou faltou a
+    /// chave de assinatura. Sem isto, worker alheio comia a tentativa dos
+    /// outros até matar entregas saudáveis.
+    pub fn release_queue_item(&self, id: &str, now: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE federation_queue
+                 SET status = 'pending', attempts = MAX(attempts - 1, 0),
+                     lease_until = NULL, lease_owner = NULL, updated_at = ?2
+                 WHERE id = ?1 AND status = 'sending'",
+                params![id, now],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
     pub fn queue_item(&self, id: &str) -> Result<Option<QueueItem>> {
         let conn = self.lock()?;
         let mut stmt = conn
@@ -748,6 +825,97 @@ impl SqliteStore {
             )
             .map_err(map_err)?;
         Ok(changed > 0)
+    }
+
+    // ---- Atores remotos e idempotência do inbox (ticket #9) --------------
+
+    /// Ator remoto cacheado, se já resolvido alguma vez.
+    pub fn remote_actor(&self, actor_uri: &str) -> Result<Option<RemoteActor>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT actor_uri, inbox_url, shared_inbox_url, public_key_pem,
+                        public_key_id, name, handle, profile_url, avatar_url,
+                        fetched_at, updated_at
+                 FROM ap_remote_actors WHERE actor_uri = ?1",
+            )
+            .map_err(map_err)?;
+        let actor = stmt
+            .query_row(params![actor_uri], row_to_remote_actor)
+            .optional()
+            .map_err(map_err)?;
+        Ok(actor)
+    }
+
+    /// Grava/atualiza o cache do ator remoto. `fetched_at` só anda na
+    /// busca de verdade; quem chama decide (atualizar sem buscar não
+    /// renova o TTL de 24h do ADR-004).
+    pub fn upsert_remote_actor(&self, actor: &RemoteActor) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO ap_remote_actors
+                 (actor_uri, inbox_url, shared_inbox_url, public_key_pem,
+                  public_key_id, name, handle, profile_url, avatar_url,
+                  fetched_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+             ON CONFLICT (actor_uri) DO UPDATE SET
+                 inbox_url = excluded.inbox_url,
+                 shared_inbox_url = excluded.shared_inbox_url,
+                 public_key_pem = excluded.public_key_pem,
+                 public_key_id = excluded.public_key_id,
+                 name = excluded.name,
+                 handle = excluded.handle,
+                 profile_url = excluded.profile_url,
+                 avatar_url = excluded.avatar_url,
+                 fetched_at = excluded.fetched_at,
+                 updated_at = excluded.updated_at",
+            params![
+                actor.actor_uri,
+                actor.inbox_url,
+                actor.shared_inbox_url,
+                actor.public_key_pem,
+                actor.public_key_id,
+                actor.name,
+                actor.handle,
+                actor.profile_url,
+                actor.avatar_url,
+                actor.fetched_at,
+                actor.updated_at,
+            ],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// A atividade do inbox já foi processada? Replay com o mesmo `id`
+    /// não duplica reação, seguidora nem Accept (idempotência, #9).
+    pub fn activity_processed(&self, activity_id: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM ap_processed_activities
+                                WHERE activity_id = ?1)",
+                params![activity_id],
+                |row| row.get(0),
+            )
+            .map_err(map_err)?;
+        Ok(exists)
+    }
+
+    pub fn record_processed_activity(
+        &self,
+        activity_id: &str,
+        activity_type: &str,
+        processed_at: &str,
+    ) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO ap_processed_activities
+                 (activity_id, activity_type, processed_at) VALUES (?1,?2,?3)",
+            params![activity_id, activity_type, processed_at],
+        )
+        .map_err(map_err)?;
+        Ok(())
     }
 
     pub fn create_api_token(&self, token: &ApiToken) -> Result<()> {
@@ -1280,6 +1448,22 @@ fn row_to_queue_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueItem> {
         last_error: row.get(10)?,
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
+    })
+}
+
+fn row_to_remote_actor(row: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteActor> {
+    Ok(RemoteActor {
+        actor_uri: row.get(0)?,
+        inbox_url: row.get(1)?,
+        shared_inbox_url: row.get(2)?,
+        public_key_pem: row.get(3)?,
+        public_key_id: row.get(4)?,
+        name: row.get(5)?,
+        handle: row.get(6)?,
+        profile_url: row.get(7)?,
+        avatar_url: row.get(8)?,
+        fetched_at: row.get(9)?,
+        updated_at: row.get(10)?,
     })
 }
 

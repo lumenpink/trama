@@ -201,7 +201,7 @@ fn tombstone_impede_ressurreicao() {
 fn item_fila(id: &str, destination: &str) -> QueueItem {
     QueueItem {
         id: id.to_string(),
-        entry_id: "e1".to_string(),
+        entry_id: Some("e1".to_string()),
         protocol: Protocol::ActivityPub,
         destination: destination.to_string(),
         payload_json: "{}".to_string(),
@@ -391,6 +391,95 @@ fn seguidoras_e_perfil() {
 }
 
 #[test]
+fn ator_remoto_e_atividade_processada() {
+    use trama_storage_sqlite::{unix_from_rfc3339, RemoteActor};
+    let store = SqliteStore::open_in_memory().unwrap();
+    let actor = RemoteActor {
+        actor_uri: "https://mastodon.exemplo/users/maria".to_string(),
+        inbox_url: "https://mastodon.exemplo/users/maria/inbox".to_string(),
+        shared_inbox_url: Some("https://mastodon.exemplo/inbox".to_string()),
+        public_key_pem: "-----BEGIN PUBLIC KEY-----\nfake\n-----END PUBLIC KEY-----".to_string(),
+        public_key_id: Some("https://mastodon.exemplo/users/maria#main-key".to_string()),
+        name: Some("Maria".to_string()),
+        handle: Some("@maria@mastodon.exemplo".to_string()),
+        profile_url: Some("https://mastodon.exemplo/@maria".to_string()),
+        avatar_url: None,
+        fetched_at: "2026-12-13T12:00:00Z".to_string(),
+        updated_at: "2026-12-13T12:00:00Z".to_string(),
+    };
+    store.upsert_remote_actor(&actor).unwrap();
+    assert_eq!(store.remote_actor(&actor.actor_uri).unwrap(), Some(actor));
+    assert!(store
+        .remote_actor("https://outra.exemplo/users/x")
+        .unwrap()
+        .is_none());
+
+    assert!(!store
+        .activity_processed("https://mastodon.exemplo/activities/1")
+        .unwrap());
+    store
+        .record_processed_activity(
+            "https://mastodon.exemplo/activities/1",
+            "Follow",
+            "2026-12-13T12:00:00Z",
+        )
+        .unwrap();
+    assert!(store
+        .activity_processed("https://mastodon.exemplo/activities/1")
+        .unwrap());
+    // Repetir o registro é no-op, não erro.
+    store
+        .record_processed_activity(
+            "https://mastodon.exemplo/activities/1",
+            "Follow",
+            "2026-12-13T12:01:00Z",
+        )
+        .unwrap();
+
+    // Round-trip do parse de RFC 3339 usado no TTL do cache.
+    assert_eq!(unix_from_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(
+        unix_from_rfc3339("2026-12-13T12:00:00Z"),
+        Some(1_797_163_200)
+    );
+    assert_eq!(unix_from_rfc3339("13/12/2026"), None);
+}
+
+#[test]
+fn fila_aceita_item_sem_entrada_e_release_nao_gasta_tentativa() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    // Accept de Follow não tem entrada: entry_id None entra e sai da fila.
+    let mut accept = item_fila("qa", "ap:https://a.exemplo/inbox#accept-1");
+    accept.entry_id = None;
+    store.enqueue(&accept).unwrap();
+    // Dedup também vale sem entrada (IS na consulta, não =).
+    let mut repetido = accept.clone();
+    repetido.id = "qb".to_string();
+    let de_novo = store.enqueue(&repetido).unwrap();
+    assert_eq!(de_novo, "qa");
+
+    let pegos = store
+        .claim_due(
+            "2026-12-13T12:10:00Z",
+            "2026-12-13T12:15:00Z",
+            "worker-ap",
+            10,
+        )
+        .unwrap();
+    assert_eq!(pegos.len(), 1);
+    assert_eq!(pegos[0].attempts, 1);
+    assert_eq!(pegos[0].entry_id, None);
+
+    // Release: volta a pending com a tentativa desfeita.
+    assert!(store
+        .release_queue_item("qa", "2026-12-13T12:11:00Z")
+        .unwrap());
+    let item = store.queue_item("qa").unwrap().unwrap();
+    assert_eq!(item.status, QueueStatus::Pending);
+    assert_eq!(item.attempts, 0);
+}
+
+#[test]
 fn banco_em_arquivo_persiste_e_migra_uma_vez() {
     let dir = std::env::temp_dir().join(format!("trama-storage-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -399,13 +488,13 @@ fn banco_em_arquivo_persiste_e_migra_uma_vez() {
 
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.schema_version().unwrap(), 4);
         store.save_entry(&entrada("e1", "nota")).unwrap();
     }
     {
         // Reabrir não reaplica migração nem perde dado.
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.schema_version().unwrap(), 4);
         assert!(store.entry_by_id("e1").unwrap().is_some());
     }
     let _ = std::fs::remove_dir_all(&dir);

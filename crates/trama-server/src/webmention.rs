@@ -110,7 +110,7 @@ pub fn enqueue_inbound(
     store
         .enqueue(&QueueItem {
             id: random_id("wm"),
-            entry_id: entry.id.clone(),
+            entry_id: Some(entry.id.clone()),
             protocol: Protocol::IndieWeb,
             destination: format!("webmention-in:{}", payload.source),
             payload_json: serde_json::to_string(&payload).expect("payload serializável"),
@@ -151,7 +151,7 @@ pub fn enqueue_outbound(
         let id = store
             .enqueue(&QueueItem {
                 id: random_id("wm"),
-                entry_id: entry.id.clone(),
+                entry_id: Some(entry.id.clone()),
                 protocol: Protocol::IndieWeb,
                 destination: format!("webmention-out:{target}"),
                 payload_json: serde_json::to_string(&payload).expect("payload serializável"),
@@ -206,10 +206,9 @@ pub async fn process_due(
     let mut outcomes = Vec::new();
     for item in items {
         if item.protocol != Protocol::IndieWeb {
-            // Não é nosso: devolve sem gastar tentativa de verdade (o
-            // claim já incrementou; o próximo worker decide).
-            let _ =
-                store.fail_queue_item(&item.id, "aguardando worker do protocolo", now, false, now);
+            // Não é nosso: devolve sem gastar a tentativa (release desfaz
+            // o incremento do claim) e o worker do protocolo pega depois.
+            let _ = store.release_queue_item(&item.id, now);
             continue;
         }
         let outcome = process_item(store, fetcher, &item, now, now_unix).await;
@@ -351,13 +350,19 @@ async fn process_inbound(
         .reaction_by_external(Protocol::IndieWeb, &payload.source)
         .ok()
         .flatten();
+    // Item de webmention sempre nasce de uma entrada; sem ela não há
+    // reação para gravar (defensivo: a fila aceita item sem entrada desde
+    // a migração 4, para o Accept do ActivityPub).
+    let Some(entry_id) = item.entry_id.clone() else {
+        return finish_failure(store, item, "item sem entrada", false, now, now_unix);
+    };
     let reaction = UniversalReaction {
         // Upsert preserva o id gravado; o daqui só vale na primeira vez.
         id: existing
             .as_ref()
             .map(|reaction| reaction.id.clone())
             .unwrap_or_else(|| random_id("reacao")),
-        entry_id: item.entry_id.clone(),
+        entry_id,
         protocol: Protocol::IndieWeb,
         external_id: payload.source.clone(),
         reaction_type: mention.reaction_type,

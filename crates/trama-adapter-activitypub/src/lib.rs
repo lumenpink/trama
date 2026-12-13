@@ -6,12 +6,15 @@
 //! modelo: truncamento por domínio, por exemplo, é política da entrega
 //! (#9), não do objeto canônico servido aqui.
 //!
-//! Escopo desta fatia: WebFinger, documento do actor, outbox paginada,
-//! coleções de seguidoras/seguindo e objetos resolvidos por URL canônica
-//! com content negotiation. Inbox, seguidoras entrando, assinaturas HTTP e
-//! entrega são o ticket #9 — as atividades `Create`/`Update`/`Delete`/
-//! `Like`/`Announce` já nascem na forma final aqui, testadas, para a
-//! entrega só transportar.
+//! Escopo: WebFinger, documento do actor, outbox paginada, coleções de
+//! seguidoras/seguindo e objetos resolvidos por URL canônica com content
+//! negotiation (#8). O ticket #9 soma as peças puras do caminho inverso:
+//! destrinchar actor remoto e WebFinger ([`inbound`]), montar o `Accept`
+//! de um Follow, e a aritmética de HTTP Signatures draft-cavage
+//! ([`signature`]) — montar/verificar string e digest, verificar RSA com
+//! a chave pública remota. Rede, banco e a chave privada da operadora
+//! continuam fora daqui: transporte é do servidor, assinar é da
+//! identidade.
 //!
 //! Decisões de tradução declaradas (para a Lumen validar):
 //!
@@ -38,16 +41,26 @@
 
 mod actor;
 mod discovery;
+mod inbound;
 mod object;
+mod signature;
 
 pub use actor::{actor_document, ApProfile};
 pub use discovery::{
     followers_document, following_document, nodeinfo_discovery, nodeinfo_document, outbox_document,
     outbox_page_document, webfinger_document,
 };
+pub use inbound::{
+    accept_activity, parse_actor_document, value_id, webfinger_self_href, RemoteActorDoc,
+};
 pub use object::{
     delete_activity, entry_activity, entry_object, is_federatable, is_publicly_fetchable,
     tombstone_object, update_activity,
+};
+pub use signature::{
+    base64_encode, build_signing_string, digest_matches, format_http_date, format_signature_header,
+    parse_http_date, parse_signature_header, sha256_digest_header, verify_rsa_sha256,
+    SignatureHeader, REQUIRED_POST_HEADERS,
 };
 
 use serde_json::{json, Value};

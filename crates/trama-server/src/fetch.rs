@@ -35,7 +35,7 @@ use url::Url;
 pub const MAX_SOURCE_BYTES: usize = 512 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const TIMEOUT: Duration = Duration::from_secs(10);
-const USER_AGENT: &str = "Trama/0.1 (+https://gambi.2lp.in/lumen/trama) webmention";
+const USER_AGENT: &str = "Trama/0.1 (+https://gambi.2lp.in/lumen/trama)";
 
 /// Resposta de um fetch já validado.
 #[derive(Debug, Clone)]
@@ -209,7 +209,27 @@ impl GuardedFetcher {
 
     /// GET guardado, seguindo redirects revalidados.
     pub async fn get(&self, url: &Url) -> Result<FetchResponse, FetchError> {
-        self.request("GET", url, None).await
+        self.request("GET", url, None, &[], None).await
+    }
+
+    /// GET guardado com `Accept` próprio — documento de actor remoto e
+    /// WebFinger pedem JSON, não a página HTML do perfil (ticket #9).
+    pub async fn get_accept(&self, url: &Url, accept: &str) -> Result<FetchResponse, FetchError> {
+        self.request("GET", url, None, &[], Some(accept.to_string()))
+            .await
+    }
+
+    /// GET guardado com cabeçalhos extras — é o fetch **assinado** do
+    /// ActivityPub (authorized fetch): instância em modo seguro responde
+    /// 401 ao GET anônimo e aceita o assinado com a chave da operadora.
+    pub async fn get_with_headers(
+        &self,
+        url: &Url,
+        accept: &str,
+        headers: &[(String, String)],
+    ) -> Result<FetchResponse, FetchError> {
+        self.request("GET", url, None, headers, Some(accept.to_string()))
+            .await
     }
 
     /// POST form-encoded guardado (envio de webmention). Redirect é
@@ -226,19 +246,49 @@ impl GuardedFetcher {
             .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
             .collect::<Vec<_>>()
             .join("&");
-        self.request("POST", url, Some(body)).await
+        self.request(
+            "POST",
+            url,
+            Some((body.into_bytes(), "application/x-www-form-urlencoded")),
+            &[],
+            None,
+        )
+        .await
+    }
+
+    /// POST de atividade ActivityPub assinada (ticket #9): corpo exato,
+    /// cabeçalhos de assinatura de quem chama, e **sem seguir redirect** —
+    /// a assinatura cobre `(request-target)` deste caminho; um 3xx de
+    /// inbox é resposta definitiva para a fila classificar, não um salto
+    /// para re-assinar às cegas.
+    pub async fn post_activity(
+        &self,
+        url: &Url,
+        body: &[u8],
+        headers: &[(String, String)],
+    ) -> Result<FetchResponse, FetchError> {
+        self.request_once(
+            "POST",
+            url,
+            Some((body.to_vec(), "application/activity+json")),
+            headers,
+            Some("application/activity+json"),
+        )
+        .await
     }
 
     async fn request(
         &self,
         method: &str,
         url: &Url,
-        form_body: Option<String>,
+        body: Option<(Vec<u8>, &'static str)>,
+        headers: &[(String, String)],
+        accept: Option<String>,
     ) -> Result<FetchResponse, FetchError> {
         let mut current = url.clone();
         for hop in 0..=MAX_REDIRECTS {
             let response = self
-                .request_once(method, &current, form_body.as_deref())
+                .request_once(method, &current, body.clone(), headers, accept.as_deref())
                 .await?;
             let redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308)
                 .then(|| response.header_values("location").into_iter().next())
@@ -261,7 +311,9 @@ impl GuardedFetcher {
         &self,
         method: &str,
         url: &Url,
-        form_body: Option<&str>,
+        body: Option<(Vec<u8>, &str)>,
+        extra_headers: &[(String, String)],
+        accept: Option<&str>,
     ) -> Result<FetchResponse, FetchError> {
         // Allowlist de teste também dispensa a recusa de host local por
         // nome/IP literal — mas só para o endereço exato dela.
@@ -316,14 +368,17 @@ impl GuardedFetcher {
             "POST" => client.post(url.clone()),
             _ => client.get(url.clone()),
         };
-        request = request.header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml");
-        if let Some(body) = form_body {
+        request = request.header(
+            reqwest::header::ACCEPT,
+            accept.unwrap_or("text/html,application/xhtml+xml"),
+        );
+        for (name, value) in extra_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        if let Some((body, content_type)) = body {
             request = request
-                .header(
-                    reqwest::header::CONTENT_TYPE,
-                    "application/x-www-form-urlencoded",
-                )
-                .body(body.to_string());
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(body);
         }
         let mut response = request
             .send()

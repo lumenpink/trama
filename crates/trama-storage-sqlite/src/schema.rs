@@ -30,7 +30,60 @@ use rusqlite::Connection;
 use crate::{map_err, Result};
 
 /// Migrações em ordem. O índice + 1 é a versão do schema.
-pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3];
+pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];
+
+/// ActivityPub entrada/entrega (ticket #9): cache de atores remotos (chave
+/// pública, inbox, sharedInbox — o mínimo para verificar assinatura e
+/// entregar, ADR-004), registro de atividades já processadas (idempotência
+/// do inbox por id da atividade) e `federation_queue.entry_id` anulável:
+/// entrega que não nasce de uma entrada (o `Accept` de um Follow) não tem
+/// entrada para referenciar, e a FK obrigatória a impedia de entrar na
+/// fila. A fila é recriada copiando os dados, como na migração 3.
+const MIGRATION_4: &str = r#"
+CREATE TABLE ap_remote_actors (
+    actor_uri TEXT PRIMARY KEY,
+    inbox_url TEXT NOT NULL,
+    shared_inbox_url TEXT,
+    public_key_pem TEXT NOT NULL,
+    public_key_id TEXT,
+    name TEXT,
+    handle TEXT,
+    profile_url TEXT,
+    avatar_url TEXT,
+    fetched_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE ap_processed_activities (
+    activity_id TEXT PRIMARY KEY,
+    activity_type TEXT NOT NULL,
+    processed_at TEXT NOT NULL
+);
+
+CREATE TABLE federation_queue_new (
+    id TEXT PRIMARY KEY,
+    entry_id TEXT REFERENCES entries(id) ON DELETE CASCADE,
+    protocol TEXT NOT NULL CHECK (protocol IN (__PROTOCOLS__)),
+    destination TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','sending','done','failed','dead')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TEXT NOT NULL,
+    lease_until TEXT,
+    lease_owner TEXT,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+INSERT INTO federation_queue_new SELECT * FROM federation_queue ORDER BY rowid;
+DROP TABLE federation_queue;
+ALTER TABLE federation_queue_new RENAME TO federation_queue;
+CREATE UNIQUE INDEX idx_queue_active
+    ON federation_queue(entry_id, protocol, destination)
+    WHERE status IN ('pending','sending','failed');
+CREATE INDEX idx_queue_due ON federation_queue(status, next_retry_at);
+"#;
 
 /// Webmention (ticket #7): `mention` e `rsvp` entram no vocabulário de
 /// reações. SQLite não altera CHECK, então a tabela é recriada copiando os
