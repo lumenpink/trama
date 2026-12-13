@@ -65,3 +65,19 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 - `trama-adapter-activitypub`: WebFinger, actor, outbox paginada, objetos
   Note/Article/Image e NodeInfo; bookmark não federa e seguidoras só com
   contagem (#8, PR #20).
+- ActivityPub entrada e entrega (#9): `POST /ap/inbox` e `/ap/shared-inbox`
+  com verificação obrigatória de HTTP Signature draft-cavage `rsa-sha256`
+  (digest do corpo exato, `date` em ±5 min, `keyId` do próprio ator),
+  blocklist antes de rede, cache de atores remotos de 24h com uma rebusca
+  em falha (rotação de chave) e fetch assinado em modo seguro. Follow vira
+  seguidora aceita com `Accept` enfileirado, Undo desfaz, Create/Update/
+  Like/Announce/Delete viram `UniversalReaction` com dedup e tombstone,
+  Block remoto vira blocklist do ator; idempotência por id da atividade
+  (migração 4: `ap_remote_actors`, `ap_processed_activities`,
+  `federation_queue.entry_id` anulável). Entrega assinada pela
+  `federation_queue` com sharedInbox preferencial e dedup, retry com
+  backoff até 5 tentativas, 4xx/3xx definitivos morrem sem retry; sem
+  chave carregada nada sai anônimo. Adapter ganha as peças puras de
+  assinatura (montar/verificar string e digest, verificar RSA) e de
+  entrada (actor remoto, WebFinger, Accept). Correção pega pela fixture:
+  `Host` assinado inclui a porta não padrão, como o cliente HTTP manda.

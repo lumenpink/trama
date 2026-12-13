@@ -1,10 +1,18 @@
 SPEC-006: Adapter ActivityPub Polimórfico (crates/trama-adapter-activitypub)
-Status: Implementado em parte (ticket #8, leitura/saída; inbox/entrega no #9)
-Nota de implementação (2026-12-13): onde esta spec e o ADR-006/decisões do
-PR do #8 divergem, vale o implementado — outbox lista public+unlisted (não
+Status: Implementado (leitura no #8; inbox, seguidores, assinaturas e entrega no #9)
+Nota de implementação (2026-12-13): onde esta spec e o ADR-006/decisões dos
+PRs do #8/#9 divergem, vale o implementado — outbox lista public+unlisted (não
 só public), seguidoras/seguindo expõem só contagem, `bookmark` não federa
-(sem equivalente AP), `federated_only` não é servido sem fetch assinado,
-`alsoKnownAs` só com URIs de actor declaradas (rel_me vira PropertyValue).
+(sem equivalente AP), `alsoKnownAs` só com URIs de actor declaradas (rel_me
+vira PropertyValue). Do #9: janela do `date` assinado é ±5 minutos; cache de
+ator remoto de 24h com uma rebusca em falha de assinatura (rotação); atividade
+para alvo inexistente é descartada em silêncio com 202 (ADR-004), não 4xx;
+Block remoto vira blocklist local do ator (não do domínio); entrega com 4xx
+definitivo (exceto 429) ou 3xx morre sem retry, 429/5xx/rede tentam até 5
+vezes; fetch de actor/objeto é assinado quando a instância remota responde
+401/403 ao anônimo (authorized fetch). `federated_only` servido por fetch
+assinado continua fora desta fatia: a verificação de assinatura de GET de
+terceiro no caminho de leitura entra com uso real pedindo.
 Tipos além da fatia (Audio/Video/Review/Event...) seguem especificados, não
 implementados, até uso real (ADR-006).
 Crate: crates/trama-adapter-activitypub
