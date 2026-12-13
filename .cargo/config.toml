@@ -1,0 +1,6 @@
+[registries.gambi]
+index = "sparse+https://gambi.2lp.in/api/packages/lumen/cargo/"
+
+# Mesmo índice local, nome usado pelas crates do Joaju/IronCalc.
+[registries.lumen]
+index = "sparse+https://gambi.2lp.in/api/packages/lumen/cargo/"

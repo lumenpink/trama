@@ -14,3 +14,6 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   moderação desde a saída.
 - Anatomia GOST perfil Lilya em `.gost/`, licença GPLv3 e repo público.
 - Tickets da primeira fatia abertos na forja (meta #2, subtickets #3 a #14).
+- Workspace Cargo e crate `trama-core` (#3): modelo `UniversalEntry`/
+  `UniversalReaction`, `EntryValidator` dos sete tipos da fatia e traits de
+  fronteira, com testes. Sem tokio/sqlx, sem renderização de Markdown.
