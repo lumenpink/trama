@@ -1,0 +1,20 @@
+[package]
+name = "trama-storage-sqlite"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Persistência SQLite local do Trama: schema, repositórios, fila de federação, moderação e identidade"
+
+[lints]
+workspace = true
+
+[dependencies]
+trama-core = { path = "../trama-core" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+serde_json = "1.0"

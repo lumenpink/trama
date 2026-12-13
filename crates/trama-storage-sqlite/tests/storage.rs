@@ -1,0 +1,410 @@
+//! Testes de integração do storage com banco temporário/em memória.
+
+use trama_core::{
+    CoreError, EntryType, InteractionContext, Protocol, ReactionActor, ReactionType,
+    SyndicationRecord, SyndicationStatus, UniversalEntry, UniversalReaction, Visibility,
+};
+use trama_storage_sqlite::{
+    ActorProfile, ApFollower, ApiToken, QueueItem, QueueStatus, SqliteStore,
+};
+
+fn entrada(id: &str, slug: &str) -> UniversalEntry {
+    UniversalEntry {
+        id: id.to_string(),
+        slug: slug.to_string(),
+        canonical_url: format!("https://lumen.pink/notes/{slug}"),
+        entry_type: EntryType::Note,
+        visibility: Visibility::Public,
+        published_at: "2026-12-13T12:00:00Z".to_string(),
+        updated_at: None,
+        language: "pt-BR".to_string(),
+        title: None,
+        summary: None,
+        body_markdown: "olá, fediverso".to_string(),
+        tags: vec!["trama".to_string()],
+        wikilinks: vec![],
+        attachments: vec![],
+        interaction: InteractionContext::default(),
+        location: None,
+        metadata: Default::default(),
+        syndications: vec![SyndicationRecord {
+            protocol: Protocol::ActivityPub,
+            external_id: format!("https://lumen.pink/ap/objects/{id}"),
+            external_cid: Some("cid-123".to_string()),
+            public_url: None,
+            status: SyndicationStatus::Published,
+            synced_at: "2026-12-13T12:01:00Z".to_string(),
+        }],
+        extensions: Default::default(),
+    }
+}
+
+fn reacao(id: &str, entry_id: &str, external_id: &str) -> UniversalReaction {
+    UniversalReaction {
+        id: id.to_string(),
+        entry_id: entry_id.to_string(),
+        protocol: Protocol::ActivityPub,
+        external_id: external_id.to_string(),
+        reaction_type: ReactionType::Reply,
+        actor: ReactionActor {
+            native_id: Some("https://mastodon.exemplo/users/maria".to_string()),
+            name: Some("Maria".to_string()),
+            handle: Some("@maria@mastodon.exemplo".to_string()),
+            profile_url: None,
+            avatar_url: None,
+        },
+        content_html: Some("<p>oi</p>".to_string()),
+        parent_reaction_id: None,
+        created_at: "2026-12-13T12:05:00Z".to_string(),
+        ingested_at: "2026-12-13T12:06:00Z".to_string(),
+    }
+}
+
+#[test]
+fn round_trip_de_entrada_com_sindicacao() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    let entry = entrada("e1", "primeira-nota");
+    store.save_entry(&entry).unwrap();
+
+    let lida = store.entry_by_id("e1").unwrap().unwrap();
+    assert_eq!(lida, entry);
+    assert_eq!(
+        store.entry_by_slug("primeira-nota").unwrap().unwrap().id,
+        "e1"
+    );
+    assert_eq!(
+        store
+            .entry_by_canonical_url("https://lumen.pink/notes/primeira-nota")
+            .unwrap()
+            .unwrap()
+            .id,
+        "e1"
+    );
+    // Resolução reversa por external_id e por CID (ADR-004).
+    assert_eq!(
+        store
+            .resolve_syndication(Protocol::ActivityPub, "https://lumen.pink/ap/objects/e1")
+            .unwrap()
+            .as_deref(),
+        Some("e1")
+    );
+    assert_eq!(
+        store
+            .resolve_syndication_cid(Protocol::ActivityPub, "cid-123")
+            .unwrap()
+            .as_deref(),
+        Some("e1")
+    );
+}
+
+#[test]
+fn slug_e_url_duplicados_sao_conflito() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "nota")).unwrap();
+
+    let mut outra = entrada("e2", "nota");
+    outra.canonical_url = "https://lumen.pink/notes/outra".to_string();
+    assert!(matches!(
+        store.save_entry(&outra),
+        Err(CoreError::Conflict(_))
+    ));
+
+    let mut outra = entrada("e2", "outra-nota");
+    outra.canonical_url = "https://lumen.pink/notes/nota".to_string();
+    assert!(matches!(
+        store.save_entry(&outra),
+        Err(CoreError::Conflict(_))
+    ));
+
+    // Atualizar a mesma entrada não é conflito.
+    let mut editada = entrada("e1", "nota");
+    editada.body_markdown = "editado".to_string();
+    store.save_entry(&editada).unwrap();
+    assert_eq!(
+        store.entry_by_id("e1").unwrap().unwrap().body_markdown,
+        "editado"
+    );
+}
+
+#[test]
+fn soft_delete_some_das_leituras() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "nota")).unwrap();
+    assert!(store.delete_entry("e1", "2026-12-13T13:00:00Z").unwrap());
+    assert!(!store.delete_entry("e1", "2026-12-13T13:01:00Z").unwrap());
+    assert!(store.entry_by_id("e1").unwrap().is_none());
+    assert!(store.recent_entries(10).unwrap().is_empty());
+    assert!(store
+        .resolve_syndication(Protocol::ActivityPub, "https://lumen.pink/ap/objects/e1")
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn upsert_de_reacao_preserva_id_e_pai() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "nota")).unwrap();
+
+    let mut pai = reacao("r-pai", "e1", "https://mastodon.exemplo/statuses/1");
+    pai.reaction_type = ReactionType::Reply;
+    store.upsert_reaction(&pai).unwrap();
+
+    let mut filha = reacao("r-filha", "e1", "https://mastodon.exemplo/statuses/2");
+    filha.parent_reaction_id = Some("r-pai".to_string());
+    store.upsert_reaction(&filha).unwrap();
+
+    // Edição remota chega com id local novo e sem pai: id e pai sobrevivem.
+    let mut editada = reacao("r-outro-id", "e1", "https://mastodon.exemplo/statuses/2");
+    editada.content_html = Some("<p>oi, editado</p>".to_string());
+    store.upsert_reaction(&editada).unwrap();
+
+    let lida = store
+        .reaction_by_external(Protocol::ActivityPub, "https://mastodon.exemplo/statuses/2")
+        .unwrap()
+        .unwrap();
+    assert_eq!(lida.id, "r-filha");
+    assert_eq!(lida.parent_reaction_id.as_deref(), Some("r-pai"));
+    assert_eq!(lida.content_html.as_deref(), Some("<p>oi, editado</p>"));
+    assert_eq!(store.reactions_for_entry("e1").unwrap().len(), 2);
+}
+
+#[test]
+fn tombstone_impede_ressurreicao() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "nota")).unwrap();
+    let r = reacao("r1", "e1", "https://mastodon.exemplo/statuses/9");
+    store.upsert_reaction(&r).unwrap();
+
+    assert!(store
+        .delete_reaction_at(
+            Protocol::ActivityPub,
+            "https://mastodon.exemplo/statuses/9",
+            "2026-12-13T14:00:00Z",
+        )
+        .unwrap());
+    // Polling reencontra a reação excluída: não ressuscita.
+    store.upsert_reaction(&r).unwrap();
+    assert!(store
+        .reaction_by_external(Protocol::ActivityPub, "https://mastodon.exemplo/statuses/9")
+        .unwrap()
+        .is_none());
+    assert!(store.reactions_for_entry("e1").unwrap().is_empty());
+    assert!(!store
+        .delete_reaction_at(
+            Protocol::ActivityPub,
+            "https://mastodon.exemplo/statuses/9",
+            "2026-12-13T14:01:00Z",
+        )
+        .unwrap());
+}
+
+fn item_fila(id: &str, destination: &str) -> QueueItem {
+    QueueItem {
+        id: id.to_string(),
+        entry_id: "e1".to_string(),
+        protocol: Protocol::ActivityPub,
+        destination: destination.to_string(),
+        payload_json: "{}".to_string(),
+        status: QueueStatus::Pending,
+        attempts: 0,
+        next_retry_at: "2026-12-13T12:00:00Z".to_string(),
+        lease_until: None,
+        lease_owner: None,
+        last_error: None,
+        created_at: "2026-12-13T12:00:00Z".to_string(),
+        updated_at: "2026-12-13T12:00:00Z".to_string(),
+    }
+}
+
+#[test]
+fn fila_nao_duplica_e_claim_e_exclusivo() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "nota")).unwrap();
+
+    let id = store
+        .enqueue(&item_fila("q1", "https://a.exemplo/inbox"))
+        .unwrap();
+    // Retry do mesmo destino devolve o item existente, não cria outro.
+    let de_novo = store
+        .enqueue(&item_fila("q2", "https://a.exemplo/inbox"))
+        .unwrap();
+    assert_eq!(id, de_novo);
+    store
+        .enqueue(&item_fila("q3", "https://b.exemplo/inbox"))
+        .unwrap();
+
+    // Primeiro worker pega os dois vencidos; o segundo não pega nada
+    // enquanto o lease vale.
+    let pegos = store
+        .claim_due(
+            "2026-12-13T12:10:00Z",
+            "2026-12-13T12:15:00Z",
+            "worker-1",
+            10,
+        )
+        .unwrap();
+    assert_eq!(pegos.len(), 2);
+    assert!(pegos.iter().all(|i| i.status == QueueStatus::Sending));
+    assert!(pegos.iter().all(|i| i.attempts == 1));
+    let nada = store
+        .claim_due(
+            "2026-12-13T12:11:00Z",
+            "2026-12-13T12:16:00Z",
+            "worker-2",
+            10,
+        )
+        .unwrap();
+    assert!(nada.is_empty());
+
+    // Lease vencido (worker morreu) libera o item para outro claim.
+    let recuperados = store
+        .claim_due(
+            "2026-12-13T12:20:00Z",
+            "2026-12-13T12:25:00Z",
+            "worker-2",
+            10,
+        )
+        .unwrap();
+    assert_eq!(recuperados.len(), 2);
+    assert!(recuperados.iter().all(|i| i.attempts == 2));
+
+    // Concluir libera novo enqueue para o mesmo destino (update posterior).
+    assert!(store
+        .complete_queue_item("q1", "2026-12-13T12:21:00Z")
+        .unwrap());
+    let novo = store
+        .enqueue(&item_fila("q4", "https://a.exemplo/inbox"))
+        .unwrap();
+    assert_eq!(novo, "q4");
+
+    // Falha agenda retry; morte encerra.
+    assert!(store
+        .fail_queue_item(
+            "q3",
+            "timeout",
+            "2026-12-13T13:00:00Z",
+            false,
+            "2026-12-13T12:22:00Z",
+        )
+        .unwrap());
+    let q3 = store.queue_item("q3").unwrap().unwrap();
+    assert_eq!(q3.status, QueueStatus::Failed);
+    assert_eq!(q3.last_error.as_deref(), Some("timeout"));
+}
+
+#[test]
+fn blocklist_por_dominio_e_ator() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store
+        .block(
+            "domain",
+            "Spam.Exemplo.",
+            Some("spam"),
+            "2026-12-13T12:00:00Z",
+        )
+        .unwrap();
+    assert!(store.is_blocked("https://spam.exemplo/users/bot").unwrap());
+    assert!(!store
+        .is_blocked("https://mastodon.exemplo/users/maria")
+        .unwrap());
+
+    store
+        .block(
+            "actor",
+            "https://mastodon.exemplo/users/chato",
+            None,
+            "2026-12-13T12:00:00Z",
+        )
+        .unwrap();
+    assert!(store
+        .is_blocked("https://mastodon.exemplo/users/chato")
+        .unwrap());
+    assert_eq!(store.blocklist().unwrap().len(), 2);
+
+    assert!(store.unblock("domain", "spam.exemplo").unwrap());
+    assert!(!store.is_blocked("https://spam.exemplo/users/bot").unwrap());
+}
+
+#[test]
+fn token_revogado_nao_autentica() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    let token = ApiToken {
+        id: "t1".to_string(),
+        name: "cli".to_string(),
+        token_hash: "hash-do-token".to_string(),
+        scopes: vec!["post:write".to_string()],
+        created_at: "2026-12-13T12:00:00Z".to_string(),
+        last_used_at: None,
+        revoked_at: None,
+    };
+    store.create_api_token(&token).unwrap();
+    let auth = store
+        .authenticate_api_token("hash-do-token")
+        .unwrap()
+        .unwrap();
+    assert_eq!(auth.scopes, vec!["post:write".to_string()]);
+
+    assert!(store
+        .revoke_api_token("t1", "2026-12-13T13:00:00Z")
+        .unwrap());
+    assert!(store
+        .authenticate_api_token("hash-do-token")
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn seguidoras_e_perfil() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store
+        .upsert_follower(&ApFollower {
+            actor_uri: "https://mastodon.exemplo/users/maria".to_string(),
+            inbox_url: "https://mastodon.exemplo/users/maria/inbox".to_string(),
+            shared_inbox_url: Some("https://mastodon.exemplo/inbox".to_string()),
+            state: "accepted".to_string(),
+            followed_at: "2026-12-13T12:00:00Z".to_string(),
+            updated_at: "2026-12-13T12:00:00Z".to_string(),
+        })
+        .unwrap();
+    assert_eq!(store.followers(Some("accepted")).unwrap().len(), 1);
+    assert!(store.followers(Some("pending")).unwrap().is_empty());
+    assert!(store
+        .remove_follower("https://mastodon.exemplo/users/maria")
+        .unwrap());
+
+    assert!(store.actor_profile().unwrap().is_none());
+    let perfil = ActorProfile {
+        handle: "lumen".to_string(),
+        display_name: Some("Lumen".to_string()),
+        summary: None,
+        avatar_url: None,
+        base_url: "https://lumen.pink".to_string(),
+        ap_actor_uri: Some("https://lumen.pink/ap/actor".to_string()),
+        ap_public_key_pem: Some("-----BEGIN PUBLIC KEY-----".to_string()),
+        extensions: serde_json::json!({}),
+        updated_at: "2026-12-13T12:00:00Z".to_string(),
+    };
+    store.save_actor_profile(&perfil).unwrap();
+    assert_eq!(store.actor_profile().unwrap().unwrap(), perfil);
+}
+
+#[test]
+fn banco_em_arquivo_persiste_e_migra_uma_vez() {
+    let dir = std::env::temp_dir().join(format!("trama-storage-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trama.db");
+    let _ = std::fs::remove_file(&path);
+
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 1);
+        store.save_entry(&entrada("e1", "nota")).unwrap();
+    }
+    {
+        // Reabrir não reaplica migração nem perde dado.
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 1);
+        assert!(store.entry_by_id("e1").unwrap().is_some());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

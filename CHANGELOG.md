@@ -19,3 +19,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   fronteira, com testes. Sem tokio/sqlx, sem renderização de Markdown.
 - `trama-core`: modelo canônico, validador dos sete tipos da primeira fatia e
   traits de fronteira, com 13 testes (#3, PR #15).
+- `trama-storage-sqlite`: schema revisado (entries com payload canônico e
+  soft delete, syndications com resolução reversa, reactions com tombstone,
+  federation_queue com claim por lease, ap_followers, api_tokens, blocklist,
+  actor_profile), migrações versionadas e repositórios do core sobre rusqlite
+  (#4).

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/trama-core",
+    "crates/trama-storage-sqlite",
 ]
 resolver = "2"
 

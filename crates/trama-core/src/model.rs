@@ -129,6 +129,18 @@ pub enum Visibility {
     FederatedOnly,
 }
 
+impl Visibility {
+    /// Nome canônico, idêntico ao serializado e ao gravado no banco.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Visibility::Public => "public",
+            Visibility::Unlisted => "unlisted",
+            Visibility::Private => "private",
+            Visibility::FederatedOnly => "federated_only",
+        }
+    }
+}
+
 /// Resposta a um evento (tipo `rsvp`, fora da primeira fatia).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -283,6 +295,18 @@ pub enum SyndicationStatus {
     Published,
     Failed,
     Deleted,
+}
+
+impl SyndicationStatus {
+    /// Nome canônico, idêntico ao serializado e ao gravado no banco.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SyndicationStatus::Pending => "pending",
+            SyndicationStatus::Published => "published",
+            SyndicationStatus::Failed => "failed",
+            SyndicationStatus::Deleted => "deleted",
+        }
+    }
 }
 
 /// Ponteiro para a cópia da entrada num protocolo de borda. É por

@@ -1,0 +1,210 @@
+//! Schema SQLite e migrações.
+//!
+//! Revisão do DDL do ADR-002 contra as specs e o ADR-006. O que mudou e por
+//! quê, para a Natasha não precisar arqueologar:
+//!
+//! - Nomes de protocolo são os canônicos do core (`activity_pub`, `indie_web`,
+//!   `at_proto`, ...), não os sinônimos do ADR-002 (`activitypub`, `bluesky`,
+//!   `webmention`).
+//! - `entries` guarda colunas para o que se consulta e ordena, e o
+//!   `payload_json` canônico (o [`trama_core::UniversalEntry`] serializado,
+//!   sem as sindicações) para o resto: round-trip completo sem uma coluna por
+//!   campo de nicho, e consulta sem desserializar o mundo. As sindicações
+//!   moram na tabela própria e são remontadas na leitura.
+//! - Soft delete (`deleted_at`) em `entries` e tombstone em `reactions`:
+//!   apagar não pode fazer a coisa ressuscitar no próximo polling (ADR-004).
+//! - `syndications` tem unicidade `(entry_id, protocol)` além de
+//!   `(protocol, external_id)`: uma cópia por protocolo, resolvível de volta.
+//! - `federation_queue` é por entrada + protocolo + destino (inbox no AP),
+//!   com unicidade parcial entre itens ativos, status e lease para claim
+//!   atômico do worker.
+//! - Tabelas que as specs assumiam e o ADR-002 não tinha: `ap_followers`,
+//!   `api_tokens`, `blocklist`, `actor_profile`.
+//!
+//! Migrações são uma lista ordenada de SQL embutido, aplicada em transação e
+//! registrada em `schema_migrations` (e espelhada em `PRAGMA user_version`).
+//! Migração nova entra no fim da lista, nunca editando uma já aplicada.
+
+use rusqlite::Connection;
+
+use crate::{map_err, Result};
+
+/// Migrações em ordem. O índice + 1 é a versão do schema.
+pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1];
+
+const PROTOCOLS: &str = "'activity_pub','indie_web','nostr','at_proto','twtxt','garden','local'";
+
+const MIGRATION_1: &str = r#"
+CREATE TABLE entries (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    canonical_url TEXT NOT NULL UNIQUE,
+    entry_type TEXT NOT NULL CHECK (entry_type IN (
+        'note','article','photo','audio','video','reply','like','repost',
+        'bookmark','review','read','event','rsvp','checkin','listen','watch'
+    )),
+    visibility TEXT NOT NULL DEFAULT 'public'
+        CHECK (visibility IN ('public','unlisted','private','federated_only')),
+    title TEXT,
+    published_at TEXT NOT NULL,
+    updated_at TEXT,
+    deleted_at TEXT,
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX idx_entries_published ON entries(published_at DESC, id DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX idx_entries_type ON entries(entry_type) WHERE deleted_at IS NULL;
+
+CREATE TABLE syndications (
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    protocol TEXT NOT NULL CHECK (protocol IN (__PROTOCOLS__)),
+    external_id TEXT NOT NULL,
+    external_cid TEXT,
+    public_url TEXT,
+    status TEXT NOT NULL DEFAULT 'published'
+        CHECK (status IN ('pending','published','failed','deleted')),
+    synced_at TEXT NOT NULL,
+    PRIMARY KEY (entry_id, protocol),
+    UNIQUE (protocol, external_id)
+);
+CREATE INDEX idx_syndications_cid ON syndications(protocol, external_cid)
+    WHERE external_cid IS NOT NULL;
+
+CREATE TABLE reactions (
+    id TEXT PRIMARY KEY,
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    protocol TEXT NOT NULL CHECK (protocol IN (__PROTOCOLS__)),
+    external_id TEXT NOT NULL,
+    reaction_type TEXT NOT NULL
+        CHECK (reaction_type IN ('like','reply','repost','quote','bookmark')),
+    actor_native_id TEXT,
+    actor_name TEXT,
+    actor_handle TEXT,
+    actor_profile_url TEXT,
+    actor_avatar_url TEXT,
+    content_html TEXT,
+    parent_reaction_id TEXT REFERENCES reactions(id),
+    created_at TEXT NOT NULL,
+    ingested_at TEXT NOT NULL,
+    raw_payload TEXT,
+    deleted_at TEXT,
+    UNIQUE (protocol, external_id)
+);
+CREATE INDEX idx_reactions_entry ON reactions(entry_id, created_at, id)
+    WHERE deleted_at IS NULL;
+
+CREATE TABLE federation_queue (
+    id TEXT PRIMARY KEY,
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    protocol TEXT NOT NULL CHECK (protocol IN (__PROTOCOLS__)),
+    destination TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','sending','done','failed','dead')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TEXT NOT NULL,
+    lease_until TEXT,
+    lease_owner TEXT,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+-- Um item ativo por entrada+protocolo+destino: retry não duplica publicação.
+-- Item concluído/morto sai do índice e libera um novo (update/delete depois).
+CREATE UNIQUE INDEX idx_queue_active
+    ON federation_queue(entry_id, protocol, destination)
+    WHERE status IN ('pending','sending','failed');
+CREATE INDEX idx_queue_due ON federation_queue(status, next_retry_at);
+
+CREATE TABLE ap_followers (
+    actor_uri TEXT PRIMARY KEY,
+    inbox_url TEXT NOT NULL,
+    shared_inbox_url TEXT,
+    state TEXT NOT NULL DEFAULT 'pending'
+        CHECK (state IN ('pending','accepted','blocked')),
+    followed_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_followers_state ON ap_followers(state);
+
+CREATE TABLE api_tokens (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    scopes_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+);
+
+CREATE TABLE blocklist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('domain','actor')),
+    value TEXT NOT NULL,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (kind, value)
+);
+
+CREATE TABLE actor_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    handle TEXT NOT NULL,
+    display_name TEXT,
+    summary TEXT,
+    avatar_url TEXT,
+    base_url TEXT NOT NULL,
+    ap_actor_uri TEXT,
+    ap_public_key_pem TEXT,
+    extensions_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+"#;
+
+/// Aplica pragmas de conexão e migrações pendentes. Idempotente.
+pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA cache_size = -8000;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(map_err)?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+             version INTEGER PRIMARY KEY,
+             applied_at TEXT NOT NULL
+         );",
+    )
+    .map_err(map_err)?;
+
+    let current: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(map_err)?;
+
+    for (index, sql) in MIGRATIONS.iter().enumerate() {
+        let version = index as i64 + 1;
+        if version <= current {
+            continue;
+        }
+        // O CHECK de protocolo é montado a partir da lista canônica para não
+        // divergir do enum do core em silêncio numa migração futura.
+        let sql = sql.replace("__PROTOCOLS__", PROTOCOLS);
+        let tx = conn.transaction().map_err(map_err)?;
+        tx.execute_batch(&sql).map_err(map_err)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![version, crate::now_rfc3339()],
+        )
+        .map_err(map_err)?;
+        tx.pragma_update(None, "user_version", version)
+            .map_err(map_err)?;
+        tx.commit().map_err(map_err)?;
+    }
+    Ok(())
+}

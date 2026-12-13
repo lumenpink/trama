@@ -32,6 +32,10 @@ pub enum CoreError {
     #[error("não encontrado: {0}")]
     NotFound(String),
 
+    /// Conflito de unicidade (slug, URL canônica, sindicação duplicada).
+    #[error("conflito: {0}")]
+    Conflict(String),
+
     /// Falha da camada de armazenamento.
     #[error("armazenamento: {0}")]
     Storage(String),
