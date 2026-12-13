@@ -34,3 +34,10 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `operator_auth`, `identity_events`.
 - `trama-identity`: setup com chaves RSA-2048 novas, segredos fora do banco,
   senha Argon2id, tokens com escopo e CLI de bootstrap (#5, PR #17).
+- `trama-adapter-indieweb`: página canônica mf2 (h-card com `rel="me"`,
+  h-entry dos sete tipos, reações como `u-comment h-cite` com contadores),
+  feeds Atom e JSON Feed, Markdown renderizado pelo Joaju embutido atrás da
+  fronteira `MarkdownRenderer` com sanitização por allowlist (#6).
+- `trama-server`: face pública servindo de verdade — `/`, `/{colecao}/{slug}`,
+  `/feed.xml`, `/feed.json`, `/healthz` — sobre o banco próprio, com 404
+  limpo para slug inexistente ou privado (#6).

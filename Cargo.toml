@@ -3,6 +3,8 @@ members = [
     "crates/trama-core",
     "crates/trama-storage-sqlite",
     "crates/trama-identity",
+    "crates/trama-adapter-indieweb",
+    "crates/trama-server",
 ]
 resolver = "2"
 
