@@ -1,0 +1,25 @@
+[package]
+name = "trama-media"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pipeline de mídia local do Trama (ticket #12, SPEC-010): nome por SHA-256, tipo detectado do conteúdo, imagem re-encodada sem EXIF com variantes, áudio/vídeo validados sem transcodificar"
+
+[lints]
+workspace = true
+
+[dependencies]
+trama-core = { path = "../trama-core" }
+# Processamento de imagem em Rust puro: decodifica JPEG/PNG/WebP/GIF,
+# aplica orientação, redimensiona e re-encoda sem metadados.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+# Leitura do EXIF só para a orientação, antes de descartar os metadados.
+kamadak-exif = "0.6"
+sha2 = "0.10"
+thiserror = "2.0"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
+kamadak-exif = "0.6"
