@@ -90,3 +90,15 @@ Persiste via ReactionIngestor com protocol = "webmention" e external_id = source
 Não confiar cegamente no POST /webmention: qualquer pessoa pode mandar um POST apontando um source falso para o seu endpoint. A reação só é válida após o servidor buscar source por fora e confirmar o link para target.
 Evitar eco de comentários na página pública: ao renderizar reactions no HTML da postagem, usar marcação de comentário (u-comment h-cite), nunca repetir h-entry de nível superior para reações de terceiros (ADR-004).
 Resolução de URLs relativas em source: ao inspecionar o HTML de source em uma Webmention, resolver href relativo contra a URL base de source antes de comparar com target.
+
+## 6. Estado de implementação (ticket #7, 2026-12-13)
+
+Webmention entrada e saída implementados. Divergências conscientes desta
+spec, registradas para a Natasha: o protocolo gravado é `indie_web` (nome
+canônico do core), não `webmention`; menção genérica vira
+`ReactionType::Mention` e `p-rsvp` vira `ReactionType::Rsvp`, em vez de
+achatar tudo em reply/quote; timeout de fetch é 10s (spec dizia 5s) com o
+mesmo teto de 512 KB. Anti-SSRF: conexão pinada no IP validado, todos os
+IPs do DNS validados, redirect revalidado salto a salto, proxy de ambiente
+desligado. Tombstone de menção removida é permanente: link de volta não
+ressuscita a reação (decisão herdada do ticket #4).
