@@ -24,3 +24,5 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   federation_queue com claim por lease, ap_followers, api_tokens, blocklist,
   actor_profile), migrações versionadas e repositórios do core sobre rusqlite
   (#4).
+- `trama-storage-sqlite`: schema revisado, repositórios, fila com lease e
+  tombstone de reações, com 25 testes no workspace (#4, PR #16).
