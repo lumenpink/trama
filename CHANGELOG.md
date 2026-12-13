@@ -17,3 +17,5 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 - Workspace Cargo e crate `trama-core` (#3): modelo `UniversalEntry`/
   `UniversalReaction`, `EntryValidator` dos sete tipos da fatia e traits de
   fronteira, com testes. Sem tokio/sqlx, sem renderização de Markdown.
+- `trama-core`: modelo canônico, validador dos sete tipos da primeira fatia e
+  traits de fronteira, com 13 testes (#3, PR #15).
