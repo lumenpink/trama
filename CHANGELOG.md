@@ -32,3 +32,5 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   (só hash no banco), primitiva de sessão HMAC e CLI mínima de bootstrap
   (#5). Migração 2 do storage: `ap_key_id`/`ap_key_algorithm`,
   `operator_auth`, `identity_events`.
+- `trama-identity`: setup com chaves RSA-2048 novas, segredos fora do banco,
+  senha Argon2id, tokens com escopo e CLI de bootstrap (#5, PR #17).
