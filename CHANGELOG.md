@@ -62,3 +62,6 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   para navegador). Objetos Note/Article/Image, atividades
   Create/Update/Delete/Like/Announce na forma final para a entrega (#9);
   `bookmark` e `private` não federam (#8).
+- `trama-adapter-activitypub`: WebFinger, actor, outbox paginada, objetos
+  Note/Article/Image e NodeInfo; bookmark não federa e seguidoras só com
+  contagem (#8, PR #20).
