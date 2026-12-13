@@ -53,3 +53,5 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   validados, redirect revalidado salto a salto, proxy de ambiente
   desligado, teto de 512 KB em streaming. `ReactionType` ganha `mention` e
   `rsvp` (migração 3 do storage recria `reactions` preservando tombstones).
+- Webmention entrada e saída com verificação anti-SSRF, tombstone em remoção
+  e tipos de reação `mention`/`rsvp` (#7, PR #19).
