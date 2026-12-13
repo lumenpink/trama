@@ -1,0 +1,16 @@
+# Changelog
+
+Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
+[Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versionamento
+[SemVer](https://semver.org/lang/pt-BR/).
+
+## [Não publicado]
+
+### Adicionado
+
+- Documentação importada do Google Drive: ADR-001 a ADR-005 e SPEC-000 a SPEC-007.
+- ADR-006 com as decisões de escopo de 2026-12-13: IndieWeb e ActivityPub em
+  primeira classe, Cloudflare abandonada, banco próprio como fonte da verdade,
+  moderação desde a saída.
+- Anatomia GOST perfil Lilya em `.gost/`, licença GPLv3 e repo público.
+- Tickets da primeira fatia abertos na forja (meta #2, subtickets #3 a #14).

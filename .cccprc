@@ -1,0 +1,10 @@
+# CCCP Local Configuration for Trama (perfil Lilya)
+theme=ussr
+strict=true
+agent_var_lang=portuguese
+forge_type=forgejo
+forge_host=gambi.2lp.in
+forge_owner=lumen
+forge_repo=trama
+default_branch=main
+lang=pt-BR

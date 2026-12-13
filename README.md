@@ -48,3 +48,9 @@ ainda carregam premissas abandonadas (Cloudflare edge, garden bidirecional,
 PWA offline, Micropub cedo). Em caso de conflito, vale o ADR-006. Consulte os
 ADRs para entender o porquê de cada escolha antes de alterar esquemas ou
 adicionar adapters.
+
+## Licença
+
+GPLv3. Veja o arquivo [LICENSE](LICENSE).
+
+Trama v0.1.0 • [GPL-3.0](LICENSE)

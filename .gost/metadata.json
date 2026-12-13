@@ -1,0 +1,13 @@
+{
+  "abstract": "Projeto trama governado conforme a norma técnica GOST v3.0.",
+  "schema_version": "1.0.0",
+  "site_type": "doc",
+  "slug": "trama",
+  "summary": "Módulo trama do ecossistema Gosplan",
+  "tagline": "Repositório trama",
+  "tags": [
+    "gost",
+    "tulipa"
+  ],
+  "title": "trama"
+}
