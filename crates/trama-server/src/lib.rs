@@ -1,42 +1,88 @@
-//! Servidor web do Trama (ticket #6): a face pública IndieWeb de verdade.
+//! Servidor web do Trama: a face pública IndieWeb de verdade.
 //!
-//! Rotas desta fatia: `GET /` (h-card + stream), `GET /{colecao}/{slug}`
-//! (página canônica h-entry com reações), `GET /feed.xml`, `GET /feed.json`
-//! e `GET /healthz`. Sem autenticação/compositor (#11), sem webmention
-//! (#7), sem ActivityPub (#8): cada um entra no seu ticket, sobre esta base.
+//! Rotas: `GET /` (h-card + stream), `GET /{colecao}/{slug}` (página
+//! canônica h-entry com reações), `GET /feed.xml`, `GET /feed.json`,
+//! `GET /healthz`, `POST /webmention` (ticket #7, verificação assíncrona
+//! na fila) e `GET /webmention/{id}` (estado da verificação). Sem
+//! autenticação/compositor (#11) e sem ActivityPub (#8): cada um entra no
+//! seu ticket, sobre esta base.
 //!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
-//! genérico de post: tradução é só de saída.
+//! genérico de post: tradução é só de borda, nos dois sentidos.
+
+mod fetch;
+mod webmention;
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path, State};
+use axum::extract::{Form, Path, State};
 use axum::http::{header, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::response::{Html, IntoResponse, Json, Response};
+use axum::routing::{get, post};
 use axum::Router;
+use serde::Deserialize;
 use trama_adapter_indieweb::{
     atom_feed, json_feed, render_entry_page, render_home, JoajuRenderer, OperatorProfile,
 };
 use trama_storage_sqlite::SqliteStore;
 
+pub use fetch::{DnsResolver, FetchError, FetchResponse, GuardedFetcher, SystemResolver};
+pub use webmention::{enqueue_inbound, enqueue_outbound, process_due, Outcome, Reject};
+
 /// Estado compartilhado: o banco é a fonte da verdade.
 #[derive(Clone)]
 pub struct AppState {
     pub store: SqliteStore,
+    pub fetcher: GuardedFetcher,
+    /// Processar a fila em background ao receber webmention. Teste desliga
+    /// para dirigir o worker manualmente e ser determinístico.
+    pub spawn_worker: bool,
 }
 
-/// Monta o roteador da face pública.
+/// Monta o roteador da face pública, com fetch de produção (anti-SSRF sem
+/// exceção) e worker de webmention em background.
 pub fn router(store: SqliteStore) -> Router {
+    router_with_fetcher(store, GuardedFetcher::new(), true)
+}
+
+/// Roteador com fetcher injetado — é por aqui que o teste usa a allowlist
+/// do servidor de fixture local, sem tocar no caminho de produção.
+pub fn router_with_fetcher(
+    store: SqliteStore,
+    fetcher: GuardedFetcher,
+    spawn_worker: bool,
+) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/feed.xml", get(feed_atom))
         .route("/feed.json", get(feed_json))
         .route("/healthz", get(healthz))
+        .route("/webmention", post(webmention_receive))
+        .route("/webmention/{id}", get(webmention_status))
         .route("/{collection}/{slug}", get(entry_page))
         .fallback(not_found)
-        .with_state(Arc::new(AppState { store }))
+        .with_state(Arc::new(AppState {
+            store,
+            fetcher,
+            spawn_worker,
+        }))
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Dispara uma passada do worker da fila em background.
+pub fn spawn_queue_worker(store: SqliteStore, fetcher: GuardedFetcher) {
+    tokio::spawn(async move {
+        let now = trama_storage_sqlite::now_rfc3339();
+        process_due(&store, &fetcher, &now, now_unix(), "webmention-worker").await;
+    });
 }
 
 fn operator_profile(store: &SqliteStore) -> Option<OperatorProfile> {
@@ -64,6 +110,18 @@ fn operator_profile(store: &SqliteStore) -> Option<OperatorProfile> {
     })
 }
 
+/// Anúncio do endpoint webmention no cabeçalho `Link` (o `<link>` no HTML
+/// o adapter já emite; os dois juntos é o que a spec pede).
+fn webmention_link_header(profile: &OperatorProfile) -> (header::HeaderName, String) {
+    (
+        header::LINK,
+        format!(
+            "<{}/webmention>; rel=\"webmention\"",
+            profile.base_url.trim_end_matches('/')
+        ),
+    )
+}
+
 fn unavailable() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
@@ -82,7 +140,11 @@ async fn home(State(state): State<Arc<AppState>>) -> Response {
     };
     // Stream generoso; a filtragem por visibilidade é do adapter.
     let entries = state.store.recent_entries(50).unwrap_or_default();
-    Html(render_home(&profile, &entries, &JoajuRenderer)).into_response()
+    (
+        [webmention_link_header(&profile)],
+        Html(render_home(&profile, &entries, &JoajuRenderer)),
+    )
+        .into_response()
 }
 
 async fn entry_page(
@@ -103,7 +165,7 @@ async fn entry_page(
         .reactions_for_entry(&entry.id)
         .unwrap_or_default();
     match render_entry_page(&profile, &entry, &reactions, &JoajuRenderer) {
-        Some(html) => Html(html).into_response(),
+        Some(html) => ([webmention_link_header(&profile)], Html(html)).into_response(),
         None => not_found().await,
     }
 }
@@ -130,6 +192,76 @@ async fn feed_json(State(state): State<Arc<AppState>>) -> Response {
         json_feed(&profile, &entries, &JoajuRenderer),
     )
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct WebmentionForm {
+    source: String,
+    target: String,
+}
+
+/// POST /webmention: valida, enfileira, responde 202 com a URL de estado.
+/// A verificação da source acontece no worker — nunca bloqueando aqui.
+async fn webmention_receive(
+    State(state): State<Arc<AppState>>,
+    form: Result<Form<WebmentionForm>, axum::extract::rejection::FormRejection>,
+) -> Response {
+    let form = match form {
+        Ok(Form(form)) => form,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "esperado form-encoded com source e target"
+                })),
+            )
+                .into_response()
+        }
+    };
+    let now = trama_storage_sqlite::now_rfc3339();
+    match enqueue_inbound(&state.store, &form.source, &form.target, &now) {
+        Ok(id) => {
+            if state.spawn_worker {
+                spawn_queue_worker(state.store.clone(), state.fetcher.clone());
+            }
+            let status_url = format!("/webmention/{id}");
+            (
+                StatusCode::ACCEPTED,
+                [(header::LOCATION, status_url.clone())],
+                Json(serde_json::json!({
+                    "status": "queued",
+                    "status_url": status_url,
+                })),
+            )
+                .into_response()
+        }
+        Err(reject) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": reject.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /webmention/{id}: estado da verificação enfileirada.
+async fn webmention_status(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let item = state.store.queue_item(&id).ok().flatten().filter(|item| {
+        item.destination.starts_with("webmention-in:")
+            || item.destination.starts_with("webmention-out:")
+    });
+    match item {
+        Some(item) => Json(serde_json::json!({
+            "status": item.status.as_str(),
+            "attempts": item.attempts,
+            "last_error": item.last_error,
+        }))
+        .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "verificação desconhecida" })),
+        )
+            .into_response(),
+    }
 }
 
 async fn not_found() -> Response {

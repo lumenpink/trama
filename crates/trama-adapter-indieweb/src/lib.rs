@@ -3,7 +3,8 @@
 //! O objeto de post é genérico e independente de origem ou destino — é a
 //! decisão que evita o buraco do Hubzilla, onde o modelo interno era
 //! acoplado a ator/canal e cada protocolo deformava o centro. Este adapter
-//! só traduz [`UniversalEntry`] para HTML com microformats2 na saída; nunca
+//! traduz [`UniversalEntry`] para HTML com microformats2 na saída e
+//! parseia a menção recebida de volta para tipos genéricos; nunca
 //! deforma o modelo, nunca grava nada de volta nele.
 //!
 //! Regras que este crate garante:
@@ -24,10 +25,16 @@
 mod feeds;
 mod markdown;
 mod render;
+mod webmention;
 
 pub use feeds::{atom_feed, json_feed};
 pub use markdown::{sanitize_html, JoajuRenderer, MarkdownRenderer, RenderError};
 pub use render::{
     entry_collection, entry_path, is_listable, is_publicly_renderable, render_entry_fragment,
     render_entry_page, render_home, render_reactions, OperatorProfile,
+};
+
+pub use webmention::{
+    discover_endpoint, is_public_ip, outbound_targets, parse_mention, urls_equivalent,
+    validate_fetch_url, GuardError, MentionData, MAX_REACTION_CONTENT_CHARS,
 };

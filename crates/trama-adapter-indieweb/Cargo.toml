@@ -18,6 +18,11 @@ joaju = { version = "=0.2.0-dev.266", registry = "gambi", default-features = fal
 ammonia = "4"
 serde_json = "1.0"
 thiserror = "2.0"
+# Parse mf2 da source de webmention e URLs: html5ever é o mesmo motor que o
+# ammonia já usa para sanitizar.
+url = "2.5"
+scraper = "0.26"
 
 [dev-dependencies]
 serde_json = "1.0"
+url = "2.5"

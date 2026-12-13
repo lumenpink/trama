@@ -56,8 +56,9 @@ fn json_err(err: serde_json::Error) -> CoreError {
     CoreError::Storage(format!("json: {err}"))
 }
 
-/// Agora em RFC 3339 UTC, sem depender de crate de tempo.
-pub(crate) fn now_rfc3339() -> String {
+/// Agora em RFC 3339 UTC, sem depender de crate de tempo. Público porque
+/// quem agenda retry/lease (servidor) precisa do mesmo formato comparável.
+pub fn now_rfc3339() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -67,7 +68,7 @@ pub(crate) fn now_rfc3339() -> String {
 
 /// Converte segundos Unix para RFC 3339 UTC (algoritmo civil de Howard
 /// Hinnant, domínio público).
-fn rfc3339_from_unix(secs: i64) -> String {
+pub fn rfc3339_from_unix(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let day_secs = secs.rem_euclid(86_400);
     let (hour, minute, second) = (day_secs / 3600, (day_secs % 3600) / 60, day_secs % 60);
@@ -1140,6 +1141,8 @@ fn reaction_type_from_str(value: &str) -> Result<ReactionType> {
         "repost" => ReactionType::Repost,
         "quote" => ReactionType::Quote,
         "bookmark" => ReactionType::Bookmark,
+        "mention" => ReactionType::Mention,
+        "rsvp" => ReactionType::Rsvp,
         other => {
             return Err(CoreError::Storage(format!(
                 "tipo de reação desconhecido: {other}"

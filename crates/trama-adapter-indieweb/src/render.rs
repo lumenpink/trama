@@ -92,6 +92,7 @@ fn page_shell(
          <title>{}</title>\n{canonical_tag}\
          <link rel=\"alternate\" type=\"application/atom+xml\" title=\"Atom\" href=\"{base}/feed.xml\">\n\
          <link rel=\"alternate\" type=\"application/feed+json\" title=\"JSON Feed\" href=\"{base}/feed.json\">\n\
+         <link rel=\"webmention\" href=\"{base}/webmention\">\n\
          </head>\n<body>\n{body}</body>\n</html>\n",
         escape_text(title)
     )
@@ -372,6 +373,8 @@ fn reaction_label(reaction_type: ReactionType) -> &'static str {
         ReactionType::Repost => "repost",
         ReactionType::Quote => "citação",
         ReactionType::Bookmark => "bookmark",
+        ReactionType::Mention => "menção",
+        ReactionType::Rsvp => "rsvp",
     }
 }
 
@@ -386,12 +389,14 @@ pub fn render_reactions(reactions: &[UniversalReaction]) -> String {
     };
     let mut out = String::from("<section id=\"reactions\">\n");
     out.push_str(&format!(
-        "<p class=\"reactions-summary\">{} curtidas · {} respostas · {} reposts · {} citações · {} bookmarks</p>\n",
+        "<p class=\"reactions-summary\">{} curtidas · {} respostas · {} reposts · {} citações · {} bookmarks · {} menções · {} rsvps</p>\n",
         count(ReactionType::Like),
         count(ReactionType::Reply),
         count(ReactionType::Repost),
         count(ReactionType::Quote),
         count(ReactionType::Bookmark),
+        count(ReactionType::Mention),
+        count(ReactionType::Rsvp),
     ));
     if reactions.is_empty() {
         out.push_str("</section>\n");

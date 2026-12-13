@@ -16,6 +16,12 @@ pub enum ReactionType {
     Repost,
     Quote,
     Bookmark,
+    /// Menção genérica: linka para a entrada sem declarar tipo (webmention
+    /// solto, citação em texto). Não é reply: quem só citou não respondeu.
+    Mention,
+    /// Resposta a evento (p-rsvp da IndieWeb). O valor yes/no/maybe vai no
+    /// conteúdo/metadado da reação, não no tipo.
+    Rsvp,
 }
 
 impl ReactionType {
@@ -27,6 +33,8 @@ impl ReactionType {
             ReactionType::Repost => "repost",
             ReactionType::Quote => "quote",
             ReactionType::Bookmark => "bookmark",
+            ReactionType::Mention => "mention",
+            ReactionType::Rsvp => "rsvp",
         }
     }
 }

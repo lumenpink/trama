@@ -30,7 +30,38 @@ use rusqlite::Connection;
 use crate::{map_err, Result};
 
 /// Migrações em ordem. O índice + 1 é a versão do schema.
-pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2];
+pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3];
+
+/// Webmention (ticket #7): `mention` e `rsvp` entram no vocabulário de
+/// reações. SQLite não altera CHECK, então a tabela é recriada copiando os
+/// dados — tombstones incluídos, que é justamente o que não pode se perder.
+const MIGRATION_3: &str = r#"
+CREATE TABLE reactions_new (
+    id TEXT PRIMARY KEY,
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    protocol TEXT NOT NULL CHECK (protocol IN (__PROTOCOLS__)),
+    external_id TEXT NOT NULL,
+    reaction_type TEXT NOT NULL
+        CHECK (reaction_type IN ('like','reply','repost','quote','bookmark','mention','rsvp')),
+    actor_native_id TEXT,
+    actor_name TEXT,
+    actor_handle TEXT,
+    actor_profile_url TEXT,
+    actor_avatar_url TEXT,
+    content_html TEXT,
+    parent_reaction_id TEXT REFERENCES reactions_new(id),
+    created_at TEXT NOT NULL,
+    ingested_at TEXT NOT NULL,
+    raw_payload TEXT,
+    deleted_at TEXT,
+    UNIQUE (protocol, external_id)
+);
+INSERT INTO reactions_new SELECT * FROM reactions ORDER BY rowid;
+DROP TABLE reactions;
+ALTER TABLE reactions_new RENAME TO reactions;
+CREATE INDEX idx_reactions_entry ON reactions(entry_id, created_at, id)
+    WHERE deleted_at IS NULL;
+"#;
 
 /// Identidade e autenticação base (ticket #5): key_id/algoritmo da chave
 /// pública AP no perfil, hash Argon2id da senha da operadora (nunca a senha,

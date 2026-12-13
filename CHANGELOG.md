@@ -44,3 +44,12 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 - `trama-adapter-indieweb` + `trama-server`: página canônica mf2, h-card,
   feeds Atom/JSON e servidor público mínimo, Markdown pelo Joaju embutido
   (#6, PR #18).
+- Webmention entrada e saída (#7): `POST /webmention` com 202 e estado
+  consultável, verificação assíncrona na fila de federação, parse mf2 com
+  post type discovery no adapter (reply/like/repost/bookmark/rsvp/menção),
+  tombstone em menção removida, blocklist e anti-eco aplicados, descoberta
+  de endpoint (Link header, depois HTML) e envio com retry/backoff.
+  Anti-SSRF com conexão pinada no IP validado: todos os IPs do DNS
+  validados, redirect revalidado salto a salto, proxy de ambiente
+  desligado, teto de 512 KB em streaming. `ReactionType` ganha `mention` e
+  `rsvp` (migração 3 do storage recria `reactions` preservando tombstones).

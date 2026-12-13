@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Servidor web do Trama: face pública IndieWeb (h-card, h-entry, feeds) sobre o banco próprio"
+description = "Servidor web do Trama: face pública IndieWeb (h-card, h-entry, feeds, webmention) sobre o banco próprio"
 
 [lints]
 workspace = true
@@ -15,8 +15,17 @@ trama-core = { path = "../trama-core" }
 trama-storage-sqlite = { path = "../trama-storage-sqlite" }
 trama-adapter-indieweb = { path = "../trama-adapter-indieweb" }
 axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Fetch de webmention com conexão pinada no IP validado (anti-SSRF).
+# rustls puro, sem OpenSSL nativo; proxy de ambiente é desligado no código.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+url = "2.5"
+rand = "0.8"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "io-util"] }
+axum = "0.8"
+serde_json = "1.0"
+url = "2.5"
