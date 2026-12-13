@@ -8,6 +8,18 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Mídia local (#12, SPEC-010; PR empilhado sobre o #23): crate
+  `trama-media` com nome de arquivo por SHA-256 do conteúdo gravado
+  (dedup natural), tipo detectado da assinatura (JPEG/PNG/WebP/GIF,
+  MP3/Ogg/WAV/FLAC/M4A, MP4/WebM; SVG recusado), tetos por tipo
+  (20/64/256 MiB), imagem re-encodada em Rust puro com orientação do
+  EXIF aplicada e metadados removidos (principal ≤1600 px, miniatura
+  320 px, GIF animado preservado), áudio/vídeo guardados sem
+  transcodificar e sem GC de órfãs nesta fatia. Servidor serve
+  `GET /media/{arquivo}` com cache imutável e recebe upload pelo
+  compositor (`POST /admin/media/upload`, multipart, sessão+CSRF) e
+  pela CLI `--upload-media`; anexo local ganha hash, dimensões e mime
+  reais no `MediaAttachment`.
 - Cliente web base da operadora (#11, SPEC-009; PR empilhado sobre o #22):
   login com senha Argon2id e sessão HMAC em cookie (CSRF derivado da
   sessão, rate limit de login), compositor dos 7 tipos com rascunho como
