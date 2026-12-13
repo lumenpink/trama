@@ -41,3 +41,6 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 - `trama-server`: face pública servindo de verdade — `/`, `/{colecao}/{slug}`,
   `/feed.xml`, `/feed.json`, `/healthz` — sobre o banco próprio, com 404
   limpo para slug inexistente ou privado (#6).
+- `trama-adapter-indieweb` + `trama-server`: página canônica mf2, h-card,
+  feeds Atom/JSON e servidor público mínimo, Markdown pelo Joaju embutido
+  (#6, PR #18).
