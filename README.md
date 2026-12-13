@@ -54,3 +54,6 @@ adicionar adapters.
 GPLv3. Veja o arquivo [LICENSE](LICENSE).
 
 Trama v0.1.0 • [GPL-3.0](LICENSE)
+
+Trabalho em andamento fica nos tickets da forja: a meta da primeira fatia é a
+issue #2, com subtickets atômicos #3 a #14, no ciclo DD-TDD da GOST/Lilya.
