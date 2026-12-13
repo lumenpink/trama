@@ -8,6 +8,17 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Cliente web base da operadora (#11, SPEC-009; PR empilhado sobre o #22):
+  login com senha Argon2id e sessão HMAC em cookie (CSRF derivado da
+  sessão, rate limit de login), compositor dos 7 tipos com rascunho como
+  `private` + `extensions.draft`, publicação enfileirando webmention e
+  entrega ActivityPub, edição com `Update`, exclusão com confirmação,
+  tombstone e `Delete` AP, caixa unificada geral e por entrada com
+  resposta só pela rede de origem (`enqueue_reply` do #10) e página de
+  saúde da federação com retry manual. Storage ganhou consultas de
+  leitura da fila/reações/auditoria e `retry_queue_item`; a identidade
+  ganhou token CSRF derivado da sessão.
+
 - Documentação importada do Google Drive: ADR-001 a ADR-005 e SPEC-000 a SPEC-007.
 - ADR-006 com as decisões de escopo de 2026-12-13: IndieWeb e ActivityPub em
   primeira classe, Cloudflare abandonada, banco próprio como fonte da verdade,

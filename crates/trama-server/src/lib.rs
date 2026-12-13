@@ -3,8 +3,10 @@
 //! Rotas: `GET /` (h-card + stream), `GET /{colecao}/{slug}` (página
 //! canônica h-entry com reações), `GET /feed.xml`, `GET /feed.json`,
 //! `GET /healthz`, `POST /webmention` (ticket #7, verificação assíncrona
-//! na fila) e `GET /webmention/{id}` (estado da verificação). Sem
-//! autenticação/compositor (#11). ActivityPub de leitura (#8):
+//! na fila) e `GET /webmention/{id}` (estado da verificação). Cliente web
+//! da operadora (#11, SPEC-009): rotas `/admin*` com login por senha
+//! Argon2id, sessão HMAC, compositor, caixa unificada e saúde da fila —
+//! ativas só com o segredo de sessão configurado. ActivityPub de leitura (#8):
 //! `GET /.well-known/webfinger`, `GET /ap/actor`, `GET /ap/outbox`,
 //! `GET /ap/followers`, `GET /ap/following`, NodeInfo e content
 //! negotiation na URL canônica (JSON-LD para o Fediverso, HTML mf2 para
@@ -24,10 +26,13 @@
 //! verifica (chave pública remota basta) mas nada sai daqui.
 
 mod activitypub;
+mod admin;
 mod ap_delivery;
 mod ap_inbox;
 mod fetch;
 mod webmention;
+
+pub use admin::AdminState;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -66,6 +71,9 @@ pub struct AppState {
     /// diretório de segredos foi configurado. Sem ela, o inbox verifica
     /// normalmente e a entrega espera — anônima ela não sai.
     pub signer: Option<trama_identity::ApSigner>,
+    /// Cliente web da operadora (#11): presente só quando há segredo de
+    /// sessão carregado. Sem ele, `/admin*` responde 503.
+    pub admin: Option<AdminState>,
 }
 
 /// Monta o roteador da face pública, com fetch de produção (anti-SSRF sem
@@ -81,7 +89,7 @@ pub fn router_with_fetcher(
     fetcher: GuardedFetcher,
     spawn_worker: bool,
 ) -> Router {
-    router_full(store, fetcher, spawn_worker, None)
+    router_full(store, fetcher, spawn_worker, None, None)
 }
 
 /// Roteador completo, com a chave de assinatura da entrega ActivityPub.
@@ -91,7 +99,25 @@ pub fn router_with_signer(
     spawn_worker: bool,
     signer: Option<trama_identity::ApSigner>,
 ) -> Router {
-    router_full(store, fetcher, spawn_worker, signer)
+    router_full(store, fetcher, spawn_worker, signer, None)
+}
+
+/// Roteador com o cliente web da operadora (#11): sessão HMAC carregada
+/// do diretório de segredos. `None` desliga o painel (503 em `/admin*`).
+pub fn router_with_admin(
+    store: SqliteStore,
+    fetcher: GuardedFetcher,
+    spawn_worker: bool,
+    signer: Option<trama_identity::ApSigner>,
+    session: Option<trama_identity::SessionSigner>,
+) -> Router {
+    router_full(
+        store,
+        fetcher,
+        spawn_worker,
+        signer,
+        session.map(AdminState::new),
+    )
 }
 
 fn router_full(
@@ -99,9 +125,37 @@ fn router_full(
     fetcher: GuardedFetcher,
     spawn_worker: bool,
     signer: Option<trama_identity::ApSigner>,
+    admin: Option<AdminState>,
 ) -> Router {
     Router::new()
         .route("/", get(home))
+        .route(
+            "/admin/login",
+            get(admin::login_page).post(admin::login_submit),
+        )
+        .route("/admin/logout", post(admin::logout))
+        .route("/admin", get(admin::dashboard))
+        .route(
+            "/admin/compose",
+            get(admin::compose_page).post(admin::compose_submit),
+        )
+        .route(
+            "/admin/entries/{slug}/edit",
+            get(admin::edit_page).post(admin::edit_submit),
+        )
+        .route("/admin/entries/{slug}/delete", post(admin::delete_submit))
+        .route("/admin/inbox", get(admin::inbox_general))
+        .route("/admin/inbox/{entry_id}", get(admin::inbox_entry))
+        .route(
+            "/admin/reactions/{reaction_id}/reply",
+            post(admin::reaction_reply),
+        )
+        .route(
+            "/admin/reactions/{reaction_id}/delete",
+            post(admin::reaction_delete),
+        )
+        .route("/admin/health", get(admin::health_page))
+        .route("/admin/queue/{id}/retry", post(admin::queue_retry))
         .route("/feed.xml", get(feed_atom))
         .route("/feed.json", get(feed_json))
         .route("/healthz", get(healthz))
@@ -127,6 +181,7 @@ fn router_full(
             fetcher,
             spawn_worker,
             signer,
+            admin,
         }))
 }
 

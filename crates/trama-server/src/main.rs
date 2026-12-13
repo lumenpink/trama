@@ -25,10 +25,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use trama_adapter_activitypub::entry_activity;
 use trama_adapter_indieweb::JoajuRenderer;
-use trama_identity::ApSigner;
+use trama_identity::{ApSigner, SessionSigner};
 use trama_server::{
     ap_profile_of, enqueue_entry_delivery, enqueue_outbound, process_ap_due, process_due,
-    router_with_signer, GuardedFetcher,
+    router_with_admin, GuardedFetcher,
 };
 use trama_storage_sqlite::SqliteStore;
 
@@ -173,6 +173,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Cliente web (#11): o segredo de sessão mora no mesmo diretório de
+    // segredos da identidade. Sem diretório, o painel responde 503 e o
+    // restante do servidor segue público como antes.
+    let session = secrets_dir
+        .as_ref()
+        .and_then(|dir| match SessionSigner::load_or_create(dir) {
+            Ok(signer) => Some(signer),
+            Err(error) => {
+                eprintln!("aviso: cliente web sem sessão ({error})");
+                None
+            }
+        });
+
     let addr: SocketAddr = bind.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!(
@@ -181,7 +194,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     axum::serve(
         listener,
-        router_with_signer(store, GuardedFetcher::new(), true, signer),
+        router_with_admin(store, GuardedFetcher::new(), true, signer, session),
     )
     .with_graceful_shutdown(async {
         let _ = tokio::signal::ctrl_c().await;

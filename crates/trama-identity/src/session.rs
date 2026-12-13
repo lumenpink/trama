@@ -80,6 +80,26 @@ impl SessionSigner {
         String::from_utf8(subject).ok()
     }
 
+    /// Token CSRF derivado da sessão (cliente web, #11): HMAC sobre o
+    /// token de sessão com domínio próprio. Nada novo é guardado — quem
+    /// tem a sessão deriva, quem não tem não forja; trocar a sessão
+    /// (novo login) troca o token junto.
+    pub fn csrf_token(&self, session_token: &str) -> String {
+        hex(&self.mac(format!("csrf.{session_token}").as_bytes()))
+    }
+
+    /// Confere um token CSRF contra a sessão apresentada, em tempo
+    /// constante via `verify_slice`.
+    pub fn verify_csrf(&self, session_token: &str, csrf_token: &str) -> bool {
+        let Some(mac) = unhex(csrf_token) else {
+            return false;
+        };
+        let mut verifier = HmacSha256::new_from_slice(&self.secret)
+            .expect("HMAC aceita chave de qualquer tamanho");
+        verifier.update(format!("csrf.{session_token}").as_bytes());
+        verifier.verify_slice(&mac).is_ok()
+    }
+
     fn mac(&self, payload: &[u8]) -> Vec<u8> {
         let mut mac = HmacSha256::new_from_slice(&self.secret)
             .expect("HMAC aceita chave de qualquer tamanho");

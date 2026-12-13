@@ -692,6 +692,94 @@ impl SqliteStore {
         Ok(exists)
     }
 
+    /// Reações recentes de **todas** as entradas, mais novas primeiro —
+    /// a visão geral da caixa unificada no cliente (#11). A visão por
+    /// entrada continua em [`SqliteStore::reaction_records_for_entry`].
+    pub fn recent_reaction_records(
+        &self,
+        limit: u32,
+        protocol: Option<Protocol>,
+        include_deleted: bool,
+    ) -> Result<Vec<ReactionRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {REACTION_COLUMNS}, deleted_at FROM reactions
+                 WHERE (?1 IS NULL OR protocol = ?1)
+                   AND (?2 OR deleted_at IS NULL)
+                 ORDER BY created_at DESC, id DESC LIMIT ?3"
+            ))
+            .map_err(map_err)?;
+        let records = stmt
+            .query_map(
+                params![
+                    protocol.map(|protocol| protocol.as_str()),
+                    include_deleted,
+                    limit
+                ],
+                |row| {
+                    Ok(ReactionRecord {
+                        reaction: row_to_reaction(row)?,
+                        deleted_at: row.get(14)?,
+                    })
+                },
+            )
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(records)
+    }
+
+    /// Uma reação pelo id interno, viva ou tombstone — é por ele que o
+    /// cliente (#11) endereça responder/apagar sem expor o par
+    /// `(protocol, external_id)` em URL (o external_id é URL e tem barra).
+    pub fn reaction_record_by_id(&self, id: &str) -> Result<Option<ReactionRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {REACTION_COLUMNS}, deleted_at FROM reactions WHERE id = ?1"
+            ))
+            .map_err(map_err)?;
+        let record = stmt
+            .query_row(params![id], |row| {
+                Ok(ReactionRecord {
+                    reaction: row_to_reaction(row)?,
+                    deleted_at: row.get(14)?,
+                })
+            })
+            .optional()
+            .map_err(map_err)?;
+        Ok(record)
+    }
+
+    /// Últimas decisões do diário de ingestão, mais novas primeiro — a
+    /// página de saúde do cliente (#11) mostra o rabo do diário.
+    pub fn ingest_audit_recent(&self, limit: u32) -> Result<Vec<IngestAuditEntry>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT protocol, external_id, outcome, reason, created_at
+                 FROM reaction_ingest_log
+                 ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(map_err)?;
+        let entries = stmt
+            .query_map(params![limit], |row| {
+                let protocol: String = row.get(0)?;
+                Ok(IngestAuditEntry {
+                    protocol: protocol_from_str(&protocol).unwrap_or(Protocol::Local),
+                    external_id: row.get(1)?,
+                    outcome: row.get(2)?,
+                    reason: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(entries)
+    }
+
     /// Registra uma decisão do pipeline de ingestão no diário de
     /// auditoria (migração 5, SPEC-008).
     pub fn record_ingest_audit(&self, entry: &IngestAuditEntry) -> Result<()> {
@@ -880,6 +968,74 @@ impl SqliteStore {
                  SET status = 'pending', attempts = MAX(attempts - 1, 0),
                      lease_until = NULL, lease_owner = NULL, updated_at = ?2
                  WHERE id = ?1 AND status = 'sending'",
+                params![id, now],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    /// Itens recentes da fila, mais novos primeiro — a página de saúde
+    /// do cliente (#11) lê daqui, sem claim nem efeito colateral.
+    pub fn queue_recent(&self, limit: u32) -> Result<Vec<QueueItem>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {QUEUE_COLUMNS} FROM federation_queue
+                 ORDER BY created_at DESC, id DESC LIMIT ?1"
+            ))
+            .map_err(map_err)?;
+        let items = stmt
+            .query_map(params![limit], row_to_queue_item)
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(items)
+    }
+
+    /// Contagem da fila por estado (`pending`, `sending`, `done`,
+    /// `failed`, `dead`), na ordem fixa dessa lista.
+    pub fn queue_counts(&self) -> Result<Vec<(QueueStatus, i64)>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT status, COUNT(*) FROM federation_queue GROUP BY status")
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        let mut counts = Vec::new();
+        for status in [
+            QueueStatus::Pending,
+            QueueStatus::Sending,
+            QueueStatus::Done,
+            QueueStatus::Failed,
+            QueueStatus::Dead,
+        ] {
+            let count = rows
+                .iter()
+                .find(|(name, _)| name == status.as_str())
+                .map(|(_, count)| *count)
+                .unwrap_or(0);
+            counts.push((status, count));
+        }
+        Ok(counts)
+    }
+
+    /// Retry manual (cliente, #11): item `failed`/`dead` volta a
+    /// `pending` vencendo agora. Tentativas e último erro ficam como
+    /// histórico até o worker concluir ou falhar de novo. Item em outro
+    /// estado não muda: retry não ressuscita entrega em andamento.
+    pub fn retry_queue_item(&self, id: &str, now: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE federation_queue
+                 SET status = 'pending', next_retry_at = ?2,
+                     lease_until = NULL, lease_owner = NULL, updated_at = ?2
+                 WHERE id = ?1 AND status IN ('failed','dead')",
                 params![id, now],
             )
             .map_err(map_err)?;
