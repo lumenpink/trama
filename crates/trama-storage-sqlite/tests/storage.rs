@@ -381,6 +381,8 @@ fn seguidoras_e_perfil() {
         base_url: "https://lumen.pink".to_string(),
         ap_actor_uri: Some("https://lumen.pink/ap/actor".to_string()),
         ap_public_key_pem: Some("-----BEGIN PUBLIC KEY-----".to_string()),
+        ap_key_id: Some("https://lumen.pink/ap/actor#main-key".to_string()),
+        ap_key_algorithm: Some("rsa_sha256".to_string()),
         extensions: serde_json::json!({}),
         updated_at: "2026-12-13T12:00:00Z".to_string(),
     };
@@ -397,13 +399,13 @@ fn banco_em_arquivo_persiste_e_migra_uma_vez() {
 
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 1);
+        assert_eq!(store.schema_version().unwrap(), 2);
         store.save_entry(&entrada("e1", "nota")).unwrap();
     }
     {
         // Reabrir não reaplica migração nem perde dado.
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 1);
+        assert_eq!(store.schema_version().unwrap(), 2);
         assert!(store.entry_by_id("e1").unwrap().is_some());
     }
     let _ = std::fs::remove_dir_all(&dir);

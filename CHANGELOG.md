@@ -26,3 +26,9 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   (#4).
 - `trama-storage-sqlite`: schema revisado, repositórios, fila com lease e
   tombstone de reações, com 25 testes no workspace (#4, PR #16).
+- `trama-identity`: setup idempotente com chaves ActivityPub novas
+  (RSA-2048, segredo `0600` fora do banco), rotação com arquivo da chave
+  antiga e diário de identidade, senha Argon2id, tokens de API com escopo
+  (só hash no banco), primitiva de sessão HMAC e CLI mínima de bootstrap
+  (#5). Migração 2 do storage: `ap_key_id`/`ap_key_algorithm`,
+  `operator_auth`, `identity_events`.

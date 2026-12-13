@@ -191,6 +191,10 @@ pub struct ActorProfile {
     pub base_url: String,
     pub ap_actor_uri: Option<String>,
     pub ap_public_key_pem: Option<String>,
+    /// `keyId` das HTTP Signatures (ex.: `https://lumen.pink/ap/actor#main-key`).
+    pub ap_key_id: Option<String>,
+    /// Algoritmo da chave AP no nome canônico do core (ex.: `rsa_sha256`).
+    pub ap_key_algorithm: Option<String>,
     pub extensions: serde_json::Value,
     pub updated_at: String,
 }
@@ -819,11 +823,12 @@ impl SqliteStore {
         let profile = conn
             .query_row(
                 "SELECT handle, display_name, summary, avatar_url, base_url,
-                        ap_actor_uri, ap_public_key_pem, extensions_json, updated_at
+                        ap_actor_uri, ap_public_key_pem, ap_key_id,
+                        ap_key_algorithm, extensions_json, updated_at
                  FROM actor_profile WHERE id = 1",
                 [],
                 |row| {
-                    let extensions: String = row.get(7)?;
+                    let extensions: String = row.get(9)?;
                     Ok(ActorProfile {
                         handle: row.get(0)?,
                         display_name: row.get(1)?,
@@ -832,9 +837,11 @@ impl SqliteStore {
                         base_url: row.get(4)?,
                         ap_actor_uri: row.get(5)?,
                         ap_public_key_pem: row.get(6)?,
+                        ap_key_id: row.get(7)?,
+                        ap_key_algorithm: row.get(8)?,
                         extensions: serde_json::from_str(&extensions)
                             .unwrap_or(serde_json::Value::Null),
-                        updated_at: row.get(8)?,
+                        updated_at: row.get(10)?,
                     })
                 },
             )
@@ -848,8 +855,9 @@ impl SqliteStore {
         conn.execute(
             "INSERT INTO actor_profile
                  (id, handle, display_name, summary, avatar_url, base_url,
-                  ap_actor_uri, ap_public_key_pem, extensions_json, updated_at)
-             VALUES (1,?1,?2,?3,?4,?5,?6,?7,?8,?9)
+                  ap_actor_uri, ap_public_key_pem, ap_key_id, ap_key_algorithm,
+                  extensions_json, updated_at)
+             VALUES (1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
              ON CONFLICT (id) DO UPDATE SET
                  handle = excluded.handle,
                  display_name = excluded.display_name,
@@ -858,6 +866,8 @@ impl SqliteStore {
                  base_url = excluded.base_url,
                  ap_actor_uri = excluded.ap_actor_uri,
                  ap_public_key_pem = excluded.ap_public_key_pem,
+                 ap_key_id = excluded.ap_key_id,
+                 ap_key_algorithm = excluded.ap_key_algorithm,
                  extensions_json = excluded.extensions_json,
                  updated_at = excluded.updated_at",
             params![
@@ -868,6 +878,8 @@ impl SqliteStore {
                 profile.base_url,
                 profile.ap_actor_uri,
                 profile.ap_public_key_pem,
+                profile.ap_key_id,
+                profile.ap_key_algorithm,
                 serde_json::to_string(&profile.extensions).map_err(json_err)?,
                 profile.updated_at,
             ],
@@ -875,6 +887,83 @@ impl SqliteStore {
         .map_err(map_err)?;
         Ok(())
     }
+
+    /// Hash Argon2id (PHC) da senha da operadora, ou `None` se ainda não
+    /// definida. A senha em si nunca é guardada (ADR-005).
+    pub fn operator_password_hash(&self) -> Result<Option<String>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT password_hash FROM operator_auth WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_err)
+    }
+
+    pub fn save_operator_password_hash(&self, hash: &str, updated_at: &str) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO operator_auth (id, password_hash, updated_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET
+                 password_hash = excluded.password_hash,
+                 updated_at = excluded.updated_at",
+            params![hash, updated_at],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Registra evento de identidade (`setup`, `key_rotation`,
+    /// `password_change`) no diário auditável.
+    pub fn record_identity_event(
+        &self,
+        kind: &str,
+        detail: Option<&str>,
+        created_at: &str,
+    ) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO identity_events (kind, detail, created_at) VALUES (?1,?2,?3)",
+            params![kind, detail, created_at],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    pub fn identity_events(&self) -> Result<Vec<IdentityEvent>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, kind, detail, created_at FROM identity_events
+                 ORDER BY id ASC",
+            )
+            .map_err(map_err)?;
+        let events = stmt
+            .query_map([], |row| {
+                Ok(IdentityEvent {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    detail: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(events)
+    }
+}
+
+/// Evento do diário de identidade: setup, rotação de chave, troca de senha.
+/// Nunca carrega segredo, só o fato e metadados públicos (key_id, algoritmo).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IdentityEvent {
+    pub id: i64,
+    pub kind: String,
+    pub detail: Option<String>,
+    pub created_at: String,
 }
 
 const REACTION_COLUMNS: &str = "id, entry_id, protocol, external_id, reaction_type, \

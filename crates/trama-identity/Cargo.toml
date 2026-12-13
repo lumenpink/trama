@@ -1,0 +1,22 @@
+[package]
+name = "trama-identity"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Identidade e autenticação base do Trama: chaves ActivityPub, senha Argon2id, tokens de API e sessão, com segredos fora do banco"
+
+[lints]
+workspace = true
+
+[dependencies]
+trama-core = { path = "../trama-core" }
+trama-storage-sqlite = { path = "../trama-storage-sqlite" }
+argon2 = "0.5"
+hmac = "0.12"
+rand = "0.8"
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"

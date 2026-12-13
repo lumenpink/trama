@@ -2,6 +2,7 @@
 members = [
     "crates/trama-core",
     "crates/trama-storage-sqlite",
+    "crates/trama-identity",
 ]
 resolver = "2"
 

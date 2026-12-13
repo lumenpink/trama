@@ -30,7 +30,29 @@ use rusqlite::Connection;
 use crate::{map_err, Result};
 
 /// Migrações em ordem. O índice + 1 é a versão do schema.
-pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1];
+pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2];
+
+/// Identidade e autenticação base (ticket #5): key_id/algoritmo da chave
+/// pública AP no perfil, hash Argon2id da senha da operadora (nunca a senha,
+/// nunca chave privada — ADR-005) e o diário de eventos de identidade
+/// (setup, rotação de chave) para a Natasha auditar depois.
+const MIGRATION_2: &str = r#"
+ALTER TABLE actor_profile ADD COLUMN ap_key_id TEXT;
+ALTER TABLE actor_profile ADD COLUMN ap_key_algorithm TEXT;
+
+CREATE TABLE operator_auth (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE identity_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('setup', 'key_rotation', 'password_change')),
+    detail TEXT,
+    created_at TEXT NOT NULL
+);
+"#;
 
 const PROTOCOLS: &str = "'activity_pub','indie_web','nostr','at_proto','twtxt','garden','local'";
 
