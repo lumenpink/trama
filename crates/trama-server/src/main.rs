@@ -18,6 +18,12 @@
 //!
 //! No modo servidor, um worker em background processa as filas a cada 30s
 //! (verificação de webmention, retry de saída, entrega AP assinada).
+//!
+//! Mídia local (#12, SPEC-010): `TRAMA_MEDIA_DIR` ou `--media-dir` aponta
+//! o diretório de mídia; o padrão é `media/` ao lado do arquivo do banco.
+//! `--upload-media <arquivo> [--alt <texto>]` grava um arquivo pelo
+//! pipeline (hash, tipo real, imagem sem EXIF) e imprime o resultado,
+//! sem subir o servidor.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -26,9 +32,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use trama_adapter_activitypub::entry_activity;
 use trama_adapter_indieweb::JoajuRenderer;
 use trama_identity::{ApSigner, SessionSigner};
+use trama_media::MediaStore;
 use trama_server::{
     ap_profile_of, enqueue_entry_delivery, enqueue_outbound, process_ap_due, process_due,
-    router_with_admin, GuardedFetcher,
+    router_with_media, GuardedFetcher,
 };
 use trama_storage_sqlite::SqliteStore;
 
@@ -61,6 +68,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut db = std::env::var("TRAMA_DB").map(PathBuf::from).ok();
     let mut bind = std::env::var("TRAMA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_string());
     let mut secrets_dir = std::env::var("TRAMA_SECRETS_DIR").map(PathBuf::from).ok();
+    let mut media_dir = std::env::var("TRAMA_MEDIA_DIR").map(PathBuf::from).ok();
+    let mut upload_media: Option<PathBuf> = None;
+    let mut upload_alt: Option<String> = None;
     let mut send_slug: Option<String> = None;
     let mut deliver_slug: Option<String> = None;
     let mut process_once = false;
@@ -75,6 +85,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "--secrets-dir" => secrets_dir = iter.next().map(PathBuf::from),
+            "--media-dir" => media_dir = iter.next().map(PathBuf::from),
+            "--upload-media" => {
+                upload_media = iter.next().map(PathBuf::from);
+                if upload_media.is_none() {
+                    return Err("--upload-media pede o caminho do arquivo".into());
+                }
+            }
+            "--alt" => upload_alt = iter.next().cloned(),
             "--send-webmentions" => {
                 send_slug = iter.next().cloned();
                 if send_slug.is_none() {
@@ -93,6 +111,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let db = db.ok_or("defina TRAMA_DB ou passe --db <caminho>")?;
+    // Mídia ao lado do banco (ADR-006): padrão `media/` junto do arquivo
+    // do banco; TRAMA_MEDIA_DIR/--media-dir sobrescreve.
+    let media_dir = media_dir.unwrap_or_else(|| {
+        db.parent()
+            .map(|parent| parent.join("media"))
+            .unwrap_or_else(|| PathBuf::from("media"))
+    });
+    let media = MediaStore::new(&media_dir);
+    if let Some(file) = &upload_media {
+        let bytes = std::fs::read(file)?;
+        let stored = media.store(&bytes)?;
+        println!("url: {}", stored.url_path());
+        println!("arquivo: {}", stored.file_name);
+        println!("tipo: {}", stored.mime_type);
+        println!("sha256: {}", stored.sha256);
+        if let (Some(width), Some(height)) = (stored.width, stored.height) {
+            println!("dimensões: {width}x{height}");
+        }
+        if let Some(thumb) = stored.thumb_url_path() {
+            println!("miniatura: {thumb}");
+        }
+        if stored.deduplicated {
+            println!("dedup: conteúdo já existia, nada reescrito");
+        }
+        let _ = upload_alt; // alt entra no anexo ao compor, não no arquivo
+        return Ok(());
+    }
     let store = SqliteStore::open(&db)?;
     let fetcher = GuardedFetcher::new();
     let signer = load_signer(&store, secrets_dir.as_ref());
@@ -194,7 +239,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     axum::serve(
         listener,
-        router_with_admin(store, GuardedFetcher::new(), true, signer, session),
+        router_with_media(
+            store,
+            GuardedFetcher::new(),
+            true,
+            signer,
+            session,
+            Some(media),
+        ),
     )
     .with_graceful_shutdown(async {
         let _ = tokio::signal::ctrl_c().await;

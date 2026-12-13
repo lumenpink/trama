@@ -22,7 +22,10 @@ trama-reactions = { path = "../trama-reactions" }
 # Assinar a entrega ActivityPub é da identidade (dona da chave privada);
 # o servidor só pede a assinatura do texto que o adapter montou (#9).
 trama-identity = { path = "../trama-identity" }
-axum = "0.8"
+# Mídia local (#12, SPEC-010): o servidor serve os arquivos e recebe o
+# upload do compositor; o pipeline (hash, tipo real, sem EXIF) é da crate.
+trama-media = { path = "../trama-media" }
+axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -41,4 +44,6 @@ url = "2.5"
 # assinando como Mastodon assinaria, sem rede externa.
 rsa = { version = "0.9", features = ["pem", "sha2"] }
 sha2 = "0.10"
+# Gerar imagens de fixture nos testes de mídia (#12).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rand = "0.8"

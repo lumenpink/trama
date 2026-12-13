@@ -338,7 +338,7 @@ impl MediaStore {
         format: ImageFormat,
     ) -> Result<StoredMedia, MediaError> {
         let orientation = read_orientation(bytes);
-        let (full_bytes, thumb_bytes, thumb_ext, width, height) = if format == ImageFormat::Gif {
+        let processed = if format == ImageFormat::Gif {
             process_gif(bytes, self.limits)?
         } else {
             let img = image::load_from_memory_with_format(bytes, format)
@@ -349,8 +349,21 @@ impl MediaStore {
             let full_bytes = encode(&full, format)?;
             let thumb = resize_max(&img, self.limits.thumb_width);
             let thumb_bytes = encode(&thumb, format)?;
-            (full_bytes, thumb_bytes, detected.ext, width, height)
+            ProcessedImage {
+                full: full_bytes,
+                thumb: thumb_bytes,
+                thumb_ext: detected.ext,
+                width,
+                height,
+            }
         };
+        let ProcessedImage {
+            full: full_bytes,
+            thumb: thumb_bytes,
+            thumb_ext,
+            width,
+            height,
+        } = processed;
         // Hash sobre os bytes gravados (já sem EXIF): o mesmo conteúdo
         // processado dedup mesmo vindo de originais com metadados
         // diferentes.
@@ -402,6 +415,50 @@ impl MediaStore {
         }
         let path = self.root.join(file_name);
         path.is_file().then_some((path, mime))
+    }
+
+    /// Descreve um arquivo já gravado pelo nome público: reconstrói o
+    /// `StoredMedia` (hash do nome, tamanho do arquivo, dimensões da
+    /// imagem, miniatura quando existe). É como o compositor enriquece
+    /// o `MediaAttachment` de uma URL `/media/...` já enviada.
+    pub fn describe(&self, file_name: &str) -> Option<StoredMedia> {
+        let (path, mime) = self.resolve(file_name)?;
+        let size_bytes = std::fs::metadata(&path).ok()?.len();
+        let stem = file_name.rsplit_once('.')?.0;
+        let hash = stem.strip_suffix("-thumb").unwrap_or(stem).to_string();
+        let kind = if mime.starts_with("image/") {
+            MediaKind::Image
+        } else if mime.starts_with("audio/") {
+            MediaKind::Audio
+        } else {
+            MediaKind::Video
+        };
+        let (width, height) = if kind == MediaKind::Image {
+            image::image_dimensions(&path)
+                .map(|(w, h)| (Some(w), Some(h)))
+                .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+        let thumb_file_name = if kind == MediaKind::Image && !stem.ends_with("-thumb") {
+            let ext = file_name.rsplit_once('.')?.1;
+            [format!("{hash}-thumb.{ext}"), format!("{hash}-thumb.png")]
+                .into_iter()
+                .find(|candidate| self.root.join(candidate).is_file())
+        } else {
+            None
+        };
+        Some(StoredMedia {
+            sha256: hash,
+            file_name: file_name.to_string(),
+            thumb_file_name,
+            mime_type: mime.to_string(),
+            kind,
+            width,
+            height,
+            size_bytes,
+            deduplicated: true,
+        })
     }
 
     /// Escrita atômica (temporário no mesmo diretório + rename).
@@ -473,11 +530,7 @@ fn resize_max(img: &DynamicImage, max_width: u32) -> DynamicImage {
         return img.clone();
     }
     let new_height = ((height as u64 * max_width as u64) / width as u64).max(1) as u32;
-    img.resize(
-        max_width,
-        new_height,
-        image::imageops::FilterType::Lanczos3,
-    )
+    img.resize(max_width, new_height, image::imageops::FilterType::Lanczos3)
 }
 
 fn encode(img: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, MediaError> {
@@ -506,13 +559,20 @@ fn encode(img: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, MediaError
     Ok(buf)
 }
 
+/// Imagem processada: bytes da variante principal e da miniatura,
+/// extensão da miniatura e dimensões originais (pós-orientação).
+struct ProcessedImage {
+    full: Vec<u8>,
+    thumb: Vec<u8>,
+    thumb_ext: &'static str,
+    width: u32,
+    height: u32,
+}
+
 /// GIF: animado é re-encodado quadro a quadro (o que também tira os
 /// metadados); estático cai no caminho comum. Miniatura é PNG do
 /// primeiro quadro. Orientação de EXIF não se aplica a GIF (SPEC-010).
-fn process_gif(
-    bytes: &[u8],
-    limits: MediaLimits,
-) -> Result<(Vec<u8>, Vec<u8>, &'static str, u32, u32), MediaError> {
+fn process_gif(bytes: &[u8], limits: MediaLimits) -> Result<ProcessedImage, MediaError> {
     use image::AnimationDecoder as _;
 
     let invalid = |error: image::ImageError| MediaError::InvalidImage(error.to_string());
@@ -525,7 +585,13 @@ fn process_gif(
         let full_bytes = encode(&full, ImageFormat::Gif)?;
         let thumb = resize_max(&img, limits.thumb_width);
         let thumb_bytes = encode(&thumb, ImageFormat::Gif)?;
-        return Ok((full_bytes, thumb_bytes, "gif", width, height));
+        return Ok(ProcessedImage {
+            full: full_bytes,
+            thumb: thumb_bytes,
+            thumb_ext: "gif",
+            width,
+            height,
+        });
     }
     let first = frames.first().expect("mais de um quadro");
     let (width, height) = (first.buffer().width(), first.buffer().height());
@@ -559,5 +625,11 @@ fn process_gif(
     let thumb_img = DynamicImage::ImageRgba8(first.buffer().clone());
     let thumb = resize_max(&thumb_img, limits.thumb_width);
     let thumb_bytes = encode(&thumb, ImageFormat::Png)?;
-    Ok((full_buf, thumb_bytes, "png", width, height))
+    Ok(ProcessedImage {
+        full: full_buf,
+        thumb: thumb_bytes,
+        thumb_ext: "png",
+        width,
+        height,
+    })
 }

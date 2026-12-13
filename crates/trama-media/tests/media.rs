@@ -41,12 +41,12 @@ fn jpeg_bytes(width: u32, height: u32) -> Vec<u8> {
 /// o vazamento clássico de foto de celular.
 fn tiff_com_exif(orientation: u16) -> Vec<u8> {
     let mut tiff = Vec::new();
-    let mut u16le = |tiff: &mut Vec<u8>, value: u16| tiff.extend_from_slice(&value.to_le_bytes());
-    let mut u32le = |tiff: &mut Vec<u8>, value: u32| tiff.extend_from_slice(&value.to_le_bytes());
+    let u16le = |tiff: &mut Vec<u8>, value: u16| tiff.extend_from_slice(&value.to_le_bytes());
+    let u32le = |tiff: &mut Vec<u8>, value: u32| tiff.extend_from_slice(&value.to_le_bytes());
     tiff.extend_from_slice(b"II");
     u16le(&mut tiff, 42);
     u32le(&mut tiff, 8); // IFD0 logo após o cabeçalho
-    // IFD0: 2 entradas (Orientation, ponteiro GPS), 30 bytes no total.
+                         // IFD0: 2 entradas (Orientation, ponteiro GPS), 30 bytes no total.
     let gps_ifd_offset = 8 + 2 + 2 * 12 + 4;
     let rational_offset = gps_ifd_offset + 2 + 2 * 12 + 4;
     u16le(&mut tiff, 2);
@@ -60,7 +60,7 @@ fn tiff_com_exif(orientation: u16) -> Vec<u8> {
     u32le(&mut tiff, 1);
     u32le(&mut tiff, gps_ifd_offset);
     u32le(&mut tiff, 0); // próximo IFD
-    // GPS IFD: GPSLatitudeRef "S" e GPSLatitude com 3 racionais.
+                         // GPS IFD: GPSLatitudeRef "S" e GPSLatitude com 3 racionais.
     u16le(&mut tiff, 2);
     u16le(&mut tiff, 0x0001);
     u16le(&mut tiff, 2); // ASCII
@@ -104,7 +104,10 @@ fn exif_com_gps_some_na_versao_gravada_e_orientacao_aplicada() {
     let original = jpeg_com_exif(&jpeg_bytes(4, 2), 6);
     // A fixture tem mesmo o que queremos provar que some.
     let tags = exif_fields(&original);
-    assert!(tags.contains(&exif::Tag::Orientation), "fixture sem orientação");
+    assert!(
+        tags.contains(&exif::Tag::Orientation),
+        "fixture sem orientação"
+    );
     assert!(tags.contains(&exif::Tag::GPSLatitude), "fixture sem GPS");
 
     let stored = store.store(&original).unwrap();
@@ -246,7 +249,10 @@ fn traversal_e_nome_fora_do_padrao_nao_resolvem() {
         "abc-thumb.png",
         &"A".repeat(64),
     ] {
-        assert!(store.resolve(bad).is_none(), "resolveu o que não devia: {bad}");
+        assert!(
+            store.resolve(bad).is_none(),
+            "resolveu o que não devia: {bad}"
+        );
     }
     let nome_com_ext_errada = format!("{}.exe", "0".repeat(64));
     assert!(store.resolve(&nome_com_ext_errada).is_none());

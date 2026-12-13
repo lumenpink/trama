@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use rand::rngs::OsRng;
@@ -86,6 +86,20 @@ fn random_hex(prefix: &str) -> String {
     let mut bytes = [0u8; 16];
     OsRng.fill_bytes(&mut bytes);
     format!("{prefix}-{}", hex(&bytes))
+}
+
+/// Percent-encode para montar a URL de retorno do upload de mídia.
+fn urlencode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// Escape mínimo para texto da operadora e de terceiros em HTML.
@@ -453,6 +467,23 @@ fn entry_form(
             )
         })
         .unwrap_or_default();
+    // Upload de mídia local (#12, SPEC-010): formulário multipart
+    // próprio — o compositor continua urlencoded (decisão da SPEC-010).
+    // O nome do arquivo enviado é ignorado pela trama-media; tipo e
+    // nome gravados nascem do conteúdo.
+    let upload_block = format!(
+        "<h2>Enviar mídia local</h2>\
+         <p>JPEG, PNG, WebP ou GIF (imagem é re-encodada sem EXIF, com \
+         miniatura), ou áudio/vídeo validado sem transcodificar. SVG não \
+         é aceito. Depois de enviar, a URL local volta preenchida acima.</p>\
+         <form method=\"post\" action=\"/admin/media/upload\" enctype=\"multipart/form-data\">{csrf}\
+         <label for=\"media_file\">Arquivo</label>\
+         <input id=\"media_file\" name=\"file\" type=\"file\" required>\
+         <label for=\"media_alt\">Texto alternativo (foto)</label>\
+         <input id=\"media_alt\" name=\"alt\">\
+         <button type=\"submit\">Enviar mídia</button></form>",
+        csrf = csrf_input(admin, token),
+    );
     let body = format!(
         "{nav}<h1>{heading}</h1>{error_html}\
          <form method=\"post\" action=\"{action}\">{csrf}\
@@ -476,7 +507,7 @@ fn entry_form(
          <select id=\"visibility\" name=\"visibility\">{visibility_options}</select>\
          <label><input type=\"checkbox\" name=\"draft\" value=\"1\"{draft_checked} style=\"width:auto\"> \
          Salvar como rascunho</label>\
-         <button type=\"submit\">Salvar</button></form>{delete_block}",
+         <button type=\"submit\">Salvar</button></form>{upload_block}{delete_block}",
         nav = nav(),
         heading = if editing.is_some() { "Editar entrada" } else { "Compor" },
         csrf = csrf_input(admin, token),
@@ -489,6 +520,7 @@ fn entry_form(
         photo_url = esc(&values.photo_url),
         photo_alt = esc(&values.photo_alt),
         visibility_options = visibility_options(&values.visibility),
+        upload_block = upload_block,
     );
     page("Compor", &body).into_response()
 }
@@ -509,6 +541,10 @@ pub async fn compose_page(
             .unwrap_or_else(|| "note".to_string()),
         visibility: "public".to_string(),
         target: query.get("target").cloned().unwrap_or_default(),
+        // Retorno do upload de mídia local (#12): a URL local e o alt
+        // voltam pré-preenchidos para a operadora só salvar a entrada.
+        photo_url: query.get("photo_url").cloned().unwrap_or_default(),
+        photo_alt: query.get("photo_alt").cloned().unwrap_or_default(),
         ..Default::default()
     };
     entry_form(&admin, &token, "/admin/compose", &values, None, None)
@@ -634,6 +670,30 @@ fn apply_form(entry: &mut UniversalEntry, form: &EntryForm) -> Result<(), String
     Ok(())
 }
 
+/// Anexo cuja URL é mídia local (`.../media/<arquivo>`): troca os
+/// metadados chutados pela URL (mime por extensão, sem dimensões nem
+/// hash) pelos reais do arquivo gravado, via `trama-media`. O alt é da
+/// operadora e fica. URL externa não é tocada.
+fn enrich_local_media(state: &AppState, entry: &mut UniversalEntry) {
+    let Some(media) = &state.media else {
+        return;
+    };
+    for attachment in &mut entry.attachments {
+        let Some((_, file)) = attachment.url.rsplit_once("/media/") else {
+            continue;
+        };
+        if file.contains('/') {
+            continue;
+        }
+        if let Some(stored) = media.describe(file) {
+            attachment.mime_type = stored.mime_type.clone();
+            attachment.width = stored.width;
+            attachment.height = stored.height;
+            attachment.sha256 = Some(stored.sha256.clone());
+        }
+    }
+}
+
 /// Efeitos de publicação de uma entrada viva: webmention de saída e
 /// entrega ActivityPub (Create ou Update) pelas funções existentes.
 /// Rascunho e entrada privada não chamam isto — nada sai.
@@ -713,6 +773,7 @@ pub async fn compose_submit(
         *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
         return response;
     }
+    enrich_local_media(&state, &mut entry);
     entry.canonical_url = format!(
         "{}/{}/{}",
         base,
@@ -747,6 +808,108 @@ pub async fn compose_submit(
         publish_effects(&state, &entry, false);
     }
     Redirect::to("/admin").into_response()
+}
+
+/// POST /admin/media/upload (#12, SPEC-010): recebe o arquivo do
+/// compositor, grava pela `trama-media` (tipo do conteúdo, nome por
+/// hash, imagem sem EXIF) e volta ao compositor com a URL local
+/// pré-preenchida. Sessão e CSRF como qualquer ação do painel; sem
+/// diretório de mídia configurado, erro fechado.
+pub async fn media_upload(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    let (admin, token) = match require_auth(&state, &headers) {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    let mut csrf = String::new();
+    let mut alt = String::new();
+    let mut file_bytes: Option<axum::body::Bytes> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        match field.name() {
+            Some("csrf") => csrf = field.text().await.unwrap_or_default(),
+            Some("alt") => alt = field.text().await.unwrap_or_default(),
+            Some("file") => file_bytes = field.bytes().await.ok(),
+            _ => {
+                let _ = field.bytes().await;
+            }
+        }
+    }
+    if let Err(response) = check_csrf(&admin, &token, &csrf) {
+        return response;
+    }
+    let Some(media) = &state.media else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            page(
+                "Mídia desligada",
+                "<h1>Mídia local desligada</h1><p>Configure TRAMA_MEDIA_DIR \
+                 (ou o padrão ao lado do banco) para enviar arquivos.</p>",
+            ),
+        )
+            .into_response();
+    };
+    let Some(bytes) = file_bytes.filter(|bytes| !bytes.is_empty()) else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            page(
+                "Upload vazio",
+                "<h1>Nenhum arquivo</h1><p>Escolha um arquivo para enviar.</p>",
+            ),
+        )
+            .into_response();
+    };
+    let stored = match media.store(&bytes) {
+        Ok(stored) => stored,
+        Err(error) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                page(
+                    "Upload recusado",
+                    &format!(
+                        "<h1>Upload recusado</h1><p class=\"erro\">{}</p>\
+                         <p><a href=\"/admin/compose\">Voltar ao compositor</a></p>",
+                        esc(&error.to_string())
+                    ),
+                ),
+            )
+                .into_response();
+        }
+    };
+    let base = state
+        .store
+        .actor_profile()
+        .ok()
+        .flatten()
+        .map(|profile| profile.base_url.trim_end_matches('/').to_string())
+        .unwrap_or_default();
+    let url = format!("{base}{}", stored.url_path());
+    if stored.kind == MediaKind::Image {
+        Redirect::to(&format!(
+            "/admin/compose?type=photo&photo_url={}&photo_alt={}",
+            urlencode(&url),
+            urlencode(alt.trim()),
+        ))
+        .into_response()
+    } else {
+        // Áudio/vídeo ainda não têm campo no compositor desta fatia: a
+        // página mostra a URL local gravada para referência da operadora.
+        page(
+            "Mídia gravada",
+            &format!(
+                "{nav}<h1>Mídia gravada</h1>\
+                 <p>URL local: <code>{}</code></p>\
+                 <p>Tipo: {} · SHA-256: <code>{}</code></p>",
+                esc(&url),
+                esc(&stored.mime_type),
+                esc(&stored.sha256),
+                nav = nav(),
+            ),
+        )
+        .into_response()
+    }
 }
 
 fn form_from_entry(entry: &UniversalEntry) -> EntryForm {
@@ -830,6 +993,7 @@ pub async fn edit_submit(
         *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
         return response;
     }
+    enrich_local_media(&state, &mut entry);
     // Slug e URL canônica são estáveis: editar não muda endereço.
     entry.slug = slug.clone();
     entry.updated_at = Some(now());
@@ -1171,6 +1335,7 @@ pub async fn reaction_reply(
         syndications: Vec::new(),
         extensions: Default::default(),
     };
+    enrich_local_media(&state, &mut entry);
     entry.canonical_url = format!(
         "{}/{}/{}",
         base,
