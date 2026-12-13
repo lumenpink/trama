@@ -81,3 +81,5 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   assinatura (montar/verificar string e digest, verificar RSA) e de
   entrada (actor remoto, WebFinger, Accept). Correção pega pela fixture:
   `Host` assinado inclui a porta não padrão, como o cliente HTTP manda.
+- ActivityPub entrada e entrega: inbox com assinatura HTTP verificada,
+  seguidores, Accept assinado e entrega com retry pela fila (#9, PR #21).
