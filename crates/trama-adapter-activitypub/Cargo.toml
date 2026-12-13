@@ -1,0 +1,21 @@
+[package]
+name = "trama-adapter-activitypub"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Adapter ActivityPub do Trama: WebFinger, actor Person, outbox e objetos Note/Article/Image traduzindo o objeto genérico sem deformá-lo"
+
+[lints]
+workspace = true
+
+[dependencies]
+trama-core = { path = "../trama-core" }
+# A fronteira Markdown -> HTML (Joaju embutido + sanitização) é a mesma do
+# adapter IndieWeb: uma renderização só, dois vocabulários de borda.
+trama-adapter-indieweb = { path = "../trama-adapter-indieweb" }
+serde_json = "1.0"
+
+[dev-dependencies]
+serde_json = "1.0"

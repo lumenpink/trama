@@ -2388,6 +2388,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
+name = "trama-adapter-activitypub"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "trama-adapter-indieweb",
+ "trama-core",
+]
+
+[[package]]
 name = "trama-adapter-indieweb"
 version = "0.1.0"
 dependencies = [
@@ -2434,8 +2443,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "trama-adapter-activitypub",
  "trama-adapter-indieweb",
  "trama-core",
+ "trama-identity",
  "trama-storage-sqlite",
  "url",
 ]

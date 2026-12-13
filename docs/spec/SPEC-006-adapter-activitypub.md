@@ -1,5 +1,12 @@
 SPEC-006: Adapter ActivityPub Polimórfico (crates/trama-adapter-activitypub)
-Status: Especificado
+Status: Implementado em parte (ticket #8, leitura/saída; inbox/entrega no #9)
+Nota de implementação (2026-12-13): onde esta spec e o ADR-006/decisões do
+PR do #8 divergem, vale o implementado — outbox lista public+unlisted (não
+só public), seguidoras/seguindo expõem só contagem, `bookmark` não federa
+(sem equivalente AP), `federated_only` não é servido sem fetch assinado,
+`alsoKnownAs` só com URIs de actor declaradas (rel_me vira PropertyValue).
+Tipos além da fatia (Audio/Video/Review/Event...) seguem especificados, não
+implementados, até uso real (ADR-006).
 Crate: crates/trama-adapter-activitypub
 Dependência única interna: trama-core
 1. Modelo Mental: Um Único Actor Polimórfico para Todo o Fediverso

@@ -4,6 +4,7 @@ members = [
     "crates/trama-storage-sqlite",
     "crates/trama-identity",
     "crates/trama-adapter-indieweb",
+    "crates/trama-adapter-activitypub",
     "crates/trama-server",
 ]
 resolver = "2"

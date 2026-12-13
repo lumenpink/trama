@@ -55,3 +55,10 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `rsvp` (migração 3 do storage recria `reactions` preservando tombstones).
 - Webmention entrada e saída com verificação anti-SSRF, tombstone em remoção
   e tipos de reação `mention`/`rsvp` (#7, PR #19).
+- `trama-adapter-activitypub` + rotas no `trama-server`: WebFinger, actor
+  Person com `publicKey` da identidade, outbox paginada (public+unlisted),
+  coleções de seguidoras/seguindo só com contagem, NodeInfo 2.1/2.0 e
+  content negotiation na URL canônica (JSON-LD para o Fediverso, HTML mf2
+  para navegador). Objetos Note/Article/Image, atividades
+  Create/Update/Delete/Like/Announce na forma final para a entrega (#9);
+  `bookmark` e `private` não federam (#8).

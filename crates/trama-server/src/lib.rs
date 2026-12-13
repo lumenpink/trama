@@ -4,13 +4,17 @@
 //! canônica h-entry com reações), `GET /feed.xml`, `GET /feed.json`,
 //! `GET /healthz`, `POST /webmention` (ticket #7, verificação assíncrona
 //! na fila) e `GET /webmention/{id}` (estado da verificação). Sem
-//! autenticação/compositor (#11) e sem ActivityPub (#8): cada um entra no
-//! seu ticket, sobre esta base.
+//! autenticação/compositor (#11). ActivityPub de leitura (#8):
+//! `GET /.well-known/webfinger`, `GET /ap/actor`, `GET /ap/outbox`,
+//! `GET /ap/followers`, `GET /ap/following`, NodeInfo e content
+//! negotiation na URL canônica (JSON-LD para o Fediverso, HTML mf2 para
+//! navegador). Inbox, seguidoras e entrega são o #9.
 //!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
 //! genérico de post: tradução é só de borda, nos dois sentidos.
 
+mod activitypub;
 mod fetch;
 mod webmention;
 
@@ -18,11 +22,12 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Form, Path, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
+use trama_adapter_activitypub::{entry_object, is_publicly_fetchable};
 use trama_adapter_indieweb::{
     atom_feed, json_feed, render_entry_page, render_home, JoajuRenderer, OperatorProfile,
 };
@@ -61,6 +66,17 @@ pub fn router_with_fetcher(
         .route("/healthz", get(healthz))
         .route("/webmention", post(webmention_receive))
         .route("/webmention/{id}", get(webmention_status))
+        .route("/.well-known/webfinger", get(activitypub::webfinger))
+        .route(
+            "/.well-known/nodeinfo",
+            get(activitypub::nodeinfo_wellknown),
+        )
+        .route("/nodeinfo/2.1", get(activitypub::nodeinfo_document_route))
+        .route("/nodeinfo/2.0", get(activitypub::nodeinfo_document_route))
+        .route("/ap/actor", get(activitypub::actor))
+        .route("/ap/outbox", get(activitypub::outbox))
+        .route("/ap/followers", get(activitypub::followers))
+        .route("/ap/following", get(activitypub::following))
         .route("/{collection}/{slug}", get(entry_page))
         .fallback(not_found)
         .with_state(Arc::new(AppState {
@@ -122,7 +138,7 @@ fn webmention_link_header(profile: &OperatorProfile) -> (header::HeaderName, Str
     )
 }
 
-fn unavailable() -> Response {
+pub(crate) fn unavailable() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Html("<!DOCTYPE html><html lang=\"pt-BR\"><body><h1>Trama ainda não configurado</h1><p>Rode o setup de identidade primeiro.</p></body></html>"),
@@ -149,6 +165,7 @@ async fn home(State(state): State<Arc<AppState>>) -> Response {
 
 async fn entry_page(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Path((_collection, slug)): Path<(String, String)>,
 ) -> Response {
     let Some(profile) = operator_profile(&state.store) else {
@@ -160,6 +177,32 @@ async fn entry_page(
     let Some(entry) = entry else {
         return not_found().await;
     };
+    // Content negotiation na URL canônica: Fediverso recebe o objeto
+    // JSON-LD, navegador recebe a página mf2. Objeto que não é servível
+    // sem autenticação (private, federated_only, bookmark, like/repost)
+    // responde o mesmo 404 da página, sem vazar existência.
+    if activitypub::wants_activitypub(&headers) {
+        if !is_publicly_fetchable(&entry) {
+            return not_found().await;
+        }
+        let Some(ap) = activitypub::ap_profile(&state) else {
+            return unavailable();
+        };
+        return match entry_object(&ap, &entry, &JoajuRenderer) {
+            Ok(Some(object)) => (
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        "application/activity+json; charset=utf-8".to_string(),
+                    ),
+                    (header::VARY, "Accept".to_string()),
+                ],
+                Json(object),
+            )
+                .into_response(),
+            _ => not_found().await,
+        };
+    }
     let reactions = state
         .store
         .reactions_for_entry(&entry.id)
@@ -264,7 +307,7 @@ async fn webmention_status(State(state): State<Arc<AppState>>, Path(id): Path<St
     }
 }
 
-async fn not_found() -> Response {
+pub(crate) async fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
         Html("<!DOCTYPE html><html lang=\"pt-BR\"><body><h1>Não encontrado</h1></body></html>"),

@@ -294,6 +294,93 @@ impl SqliteStore {
         Ok(entries)
     }
 
+    /// Página de entradas das visibilidades dadas, mais recentes primeiro,
+    /// sem apagadas. É a consulta da outbox ActivityPub (public+unlisted)
+    /// sem varrer a tabela inteira para filtrar em memória — paginação e
+    /// total precisam enxergar o mesmo conjunto.
+    pub fn entries_by_visibility(
+        &self,
+        visibilities: &[&str],
+        excluded_types: &[&str],
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<UniversalEntry>> {
+        if visibilities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; visibilities.len()].join(",");
+        let excluded = if excluded_types.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " AND entry_type NOT IN ({})",
+                vec!["?"; excluded_types.len()].join(",")
+            )
+        };
+        let conn = self.lock()?;
+        let sql = format!(
+            "SELECT id FROM entries
+             WHERE deleted_at IS NULL AND visibility IN ({placeholders}){excluded}
+             ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let mut params: Vec<rusqlite::types::Value> = visibilities
+            .iter()
+            .chain(excluded_types.iter())
+            .map(|v| rusqlite::types::Value::Text((*v).to_string()))
+            .collect();
+        params.push(rusqlite::types::Value::Integer(i64::from(limit)));
+        params.push(rusqlite::types::Value::Integer(i64::from(offset)));
+        let ids = stmt
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        drop(stmt);
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(entry) = load_entry(&conn, "id = ?1", params![id])? {
+                entries.push(entry);
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Contagem de entradas não apagadas nas visibilidades dadas.
+    pub fn count_entries_by_visibility(
+        &self,
+        visibilities: &[&str],
+        excluded_types: &[&str],
+    ) -> Result<u64> {
+        if visibilities.is_empty() {
+            return Ok(0);
+        }
+        let placeholders = vec!["?"; visibilities.len()].join(",");
+        let excluded = if excluded_types.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " AND entry_type NOT IN ({})",
+                vec!["?"; excluded_types.len()].join(",")
+            )
+        };
+        let conn = self.lock()?;
+        let sql = format!(
+            "SELECT COUNT(*) FROM entries
+             WHERE deleted_at IS NULL AND visibility IN ({placeholders}){excluded}"
+        );
+        let count: i64 = conn
+            .query_row(
+                &sql,
+                rusqlite::params_from_iter(visibilities.iter().chain(excluded_types.iter())),
+                |row| row.get(0),
+            )
+            .map_err(map_err)?;
+        Ok(count.max(0) as u64)
+    }
+
     /// Soft delete: a entrada some das leituras, o registro fica para
     /// sindicações e reações não órfãs e para auditoria.
     pub fn delete_entry(&self, id: &str, deleted_at: &str) -> Result<bool> {
