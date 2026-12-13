@@ -30,7 +30,32 @@ use rusqlite::Connection;
 use crate::{map_err, Result};
 
 /// Migrações em ordem. O índice + 1 é a versão do schema.
-pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];
+pub(crate) const MIGRATIONS: &[&str] = &[
+    MIGRATION_1,
+    MIGRATION_2,
+    MIGRATION_3,
+    MIGRATION_4,
+    MIGRATION_5,
+];
+
+/// Pipeline único de reações (ticket #10, SPEC-008): diário de auditoria
+/// da ingestão. Cada candidato que chega ao `ReactionIngestor` deixa uma
+/// linha com o desfecho e o motivo — gravou, atualizou, ou descartou por
+/// blocklist/alvo inexistente/eco/tombstone. Append-only, sem poda nesta
+/// fatia: é a Natasha (e o cliente, #11) quem consulta, sem raspar log.
+const MIGRATION_5: &str = r#"
+CREATE TABLE reaction_ingest_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    protocol TEXT NOT NULL CHECK (protocol IN (__PROTOCOLS__)),
+    external_id TEXT NOT NULL,
+    outcome TEXT NOT NULL
+        CHECK (outcome IN ('stored','updated','discarded','tombstoned')),
+    reason TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX idx_ingest_log_reaction
+    ON reaction_ingest_log(protocol, external_id, id);
+"#;
 
 /// ActivityPub entrada/entrega (ticket #9): cache de atores remotos (chave
 /// pública, inbox, sharedInbox — o mínimo para verificar assinatura e

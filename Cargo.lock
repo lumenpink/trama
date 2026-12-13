@@ -2438,6 +2438,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-reactions"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "serde_json",
+ "trama-adapter-activitypub",
+ "trama-adapter-indieweb",
+ "trama-core",
+ "trama-storage-sqlite",
+ "url",
+]
+
+[[package]]
 name = "trama-server"
 version = "0.1.0"
 dependencies = [
@@ -2453,6 +2466,7 @@ dependencies = [
  "trama-adapter-indieweb",
  "trama-core",
  "trama-identity",
+ "trama-reactions",
  "trama-storage-sqlite",
  "url",
 ]

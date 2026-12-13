@@ -48,6 +48,10 @@ pub use ap_delivery::{
     enqueue_accept, enqueue_entry_delivery, process_ap_due, profile_of as ap_profile_of, ApOutcome,
 };
 pub use fetch::{DnsResolver, FetchError, FetchResponse, GuardedFetcher, SystemResolver};
+pub use trama_reactions::{
+    enqueue_reply, route_reply, unified_inbox, DiscardReason, InboxFilter, IngestOutcome,
+    ReactionIngestor, ReplyEnqueue, ReplyRoute, UnifiedInbox,
+};
 pub use webmention::{enqueue_inbound, enqueue_outbound, process_due, Outcome, Reject};
 
 /// Estado compartilhado: o banco é a fonte da verdade.
@@ -263,9 +267,17 @@ async fn entry_page(
             _ => not_found().await,
         };
     }
-    let reactions = state
-        .store
-        .reactions_for_entry(&entry.id)
+    // Caixa unificada do pipeline (#10): a página consome a mesma
+    // consulta que o cliente (#11) vai consumir — só vivas, sem filtro
+    // de protocolo, na ordem de conversa. O HTML não muda.
+    let reactions = unified_inbox(&state.store, &entry.id, InboxFilter::default())
+        .map(|inbox| {
+            inbox
+                .reactions
+                .into_iter()
+                .map(|item| item.reaction)
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     match render_entry_page(&profile, &entry, &reactions, &JoajuRenderer) {
         Some(html) => ([webmention_link_header(&profile)], Html(html)).into_response(),

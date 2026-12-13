@@ -258,6 +258,37 @@ pub struct ActorProfile {
     pub updated_at: String,
 }
 
+/// Reação com o estado de exclusão que o banco conhece: `deleted_at`
+/// preenchido é tombstone (SPEC-008). A caixa unificada usa para não
+/// esconder da operadora o que a moderação já fez.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReactionRecord {
+    pub reaction: UniversalReaction,
+    pub deleted_at: Option<String>,
+}
+
+impl ReactionRecord {
+    /// Tombstone é reação excluída que continua registrada para não
+    /// ressuscitar na próxima ingestão (ADR-004).
+    pub fn is_tombstoned(&self) -> bool {
+        self.deleted_at.is_some()
+    }
+}
+
+/// Uma decisão do pipeline de ingestão no diário de auditoria
+/// (`reaction_ingest_log`, migração 5). `outcome` é `stored`, `updated`,
+/// `discarded` ou `tombstoned`; `reason` explica descarte/exclusão
+/// (`blocked`, `target_not_found`, `self_echo`, `tombstone`,
+/// `deleted_at_origin`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IngestAuditEntry {
+    pub protocol: Protocol,
+    pub external_id: String,
+    pub outcome: String,
+    pub reason: Option<String>,
+    pub created_at: String,
+}
+
 /// O armazenamento. Clone é barato (`Arc`) e pode ir para `spawn_blocking`.
 #[derive(Clone)]
 pub struct SqliteStore {
@@ -592,20 +623,126 @@ impl SqliteStore {
 
     /// Reações vivas da entrada, mais antigas primeiro (ordem de conversa).
     pub fn reactions_for_entry(&self, entry_id: &str) -> Result<Vec<UniversalReaction>> {
+        Ok(self
+            .reaction_records_for_entry(entry_id, None, false)?
+            .into_iter()
+            .map(|record| record.reaction)
+            .collect())
+    }
+
+    /// Reações da entrada com o estado de exclusão visível: registro com
+    /// `deleted_at` preenchido é tombstone (o estado de moderação que o
+    /// banco já conhece — moderação completa é o #13). A caixa unificada
+    /// (#10) consome daqui; `include_deleted = false` devolve só vivas.
+    /// Filtro por protocolo é opcional. Ordem de conversa
+    /// (`created_at, id`), a mesma da página canônica.
+    pub fn reaction_records_for_entry(
+        &self,
+        entry_id: &str,
+        protocol: Option<Protocol>,
+        include_deleted: bool,
+    ) -> Result<Vec<ReactionRecord>> {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT {REACTION_COLUMNS} FROM reactions
-                 WHERE entry_id = ?1 AND deleted_at IS NULL
+                "SELECT {REACTION_COLUMNS}, deleted_at FROM reactions
+                 WHERE entry_id = ?1
+                   AND (?2 IS NULL OR protocol = ?2)
+                   AND (?3 OR deleted_at IS NULL)
                  ORDER BY created_at ASC, id ASC"
             ))
             .map_err(map_err)?;
-        let reactions = stmt
-            .query_map(params![entry_id], row_to_reaction)
+        let records = stmt
+            .query_map(
+                params![
+                    entry_id,
+                    protocol.map(|protocol| protocol.as_str()),
+                    include_deleted
+                ],
+                |row| {
+                    Ok(ReactionRecord {
+                        reaction: row_to_reaction(row)?,
+                        // REACTION_COLUMNS tem 14 colunas (0..=13);
+                        // deleted_at é a 15ª da consulta.
+                        deleted_at: row.get(14)?,
+                    })
+                },
+            )
             .map_err(map_err)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(map_err)?;
-        Ok(reactions)
+        Ok(records)
+    }
+
+    /// Existe tombstone para `(protocol, external_id)`? O pipeline (#10)
+    /// consulta antes do upsert para poder dizer "descartado por
+    /// tombstone" em vez de fingir que gravou — o upsert sobre tombstone
+    /// é no-op silencioso de propósito (ADR-004).
+    pub fn reaction_tombstone_exists(&self, protocol: Protocol, external_id: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM reactions
+                               WHERE protocol = ?1 AND external_id = ?2
+                                 AND deleted_at IS NOT NULL)",
+                params![protocol.as_str(), external_id],
+                |row| row.get(0),
+            )
+            .map_err(map_err)?;
+        Ok(exists)
+    }
+
+    /// Registra uma decisão do pipeline de ingestão no diário de
+    /// auditoria (migração 5, SPEC-008).
+    pub fn record_ingest_audit(&self, entry: &IngestAuditEntry) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO reaction_ingest_log (protocol, external_id, outcome, reason, created_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![
+                entry.protocol.as_str(),
+                entry.external_id,
+                entry.outcome,
+                entry.reason,
+                entry.created_at,
+            ],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Decisões de auditoria de uma reação, da mais antiga para a mais
+    /// recente — é a trilha que a Natasha lê quando uma reação "sumiu"
+    /// ou "não entrou".
+    pub fn ingest_audit_for(
+        &self,
+        protocol: Protocol,
+        external_id: &str,
+    ) -> Result<Vec<IngestAuditEntry>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT protocol, external_id, outcome, reason, created_at
+                 FROM reaction_ingest_log
+                 WHERE protocol = ?1 AND external_id = ?2
+                 ORDER BY id ASC",
+            )
+            .map_err(map_err)?;
+        let entries = stmt
+            .query_map(params![protocol.as_str(), external_id], |row| {
+                let protocol: String = row.get(0)?;
+                Ok(IngestAuditEntry {
+                    protocol: protocol_from_str(&protocol).unwrap_or(Protocol::Local),
+                    external_id: row.get(1)?,
+                    outcome: row.get(2)?,
+                    reason: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(entries)
     }
 
     // ---- Fila de federação ----------------------------------------------

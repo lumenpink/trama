@@ -9,9 +9,11 @@
 //!
 //! O POST /webmention só valida e enfileira (202); quem busca a source é o
 //! worker ([`process_due`]), com claim/lease/retry da fila. Reação só nasce
-//! depois da verificação: link confirmado, blocklist consultada, conteúdo
-//! sanitizado pelo adapter. Menção removida (link sumiu, 404/410) vira
-//! tombstone; falha transitória de rede preserva a reação e tenta de novo.
+//! depois da verificação: link confirmado e conteúdo parseado pelo adapter,
+//! a gravação é do pipeline único de reações (#10, `trama-reactions`) —
+//! blocklist, anti-eco, dedup e sanitização moram lá. Menção removida (link
+//! sumiu, 404/410) vira tombstone pelo pipeline; falha transitória de rede
+//! preserva a reação e tenta de novo.
 
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -19,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use trama_adapter_indieweb::{
     discover_endpoint, is_publicly_renderable, outbound_targets, parse_mention, urls_equivalent,
 };
-use trama_core::{Protocol, UniversalEntry, UniversalReaction};
+use trama_core::{IncomingReactionCandidate, Protocol, UniversalEntry};
+use trama_reactions::{IngestOutcome, ReactionIngestor};
 use trama_storage_sqlite::{QueueItem, SqliteStore};
 use url::Url;
 
@@ -268,7 +271,7 @@ async fn process_inbound(
     // A página canônica exibe reações como u-comment, mas um link interno
     // entre posts também não é reação de terceiro.
     if source.host_str() == target.host_str() {
-        let _ = store.delete_reaction_at(Protocol::IndieWeb, &payload.source, now);
+        let _ = ReactionIngestor::new(store).tombstone(Protocol::IndieWeb, &payload.source, now);
         let _ = store.complete_queue_item(&item.id, now);
         return Outcome::ReactionRemoved;
     }
@@ -287,9 +290,9 @@ async fn process_inbound(
         }
     };
 
-    // Source sumiu: menção removida, tombstone.
+    // Source sumiu: menção removida, tombstone pelo pipeline.
     if matches!(response.status, 404 | 410) {
-        let _ = store.delete_reaction_at(Protocol::IndieWeb, &payload.source, now);
+        let _ = ReactionIngestor::new(store).tombstone(Protocol::IndieWeb, &payload.source, now);
         let _ = store.complete_queue_item(&item.id, now);
         return Outcome::ReactionRemoved;
     }
@@ -322,63 +325,26 @@ async fn process_inbound(
     let Some(mention) = mention else {
         // Sem link para o target: menção inválida ou removida. Tombstone
         // para a reação que um dia existiu não ressuscitar.
-        let _ = store.delete_reaction_at(Protocol::IndieWeb, &payload.source, now);
+        let _ = ReactionIngestor::new(store).tombstone(Protocol::IndieWeb, &payload.source, now);
         let _ = store.complete_queue_item(&item.id, now);
         return Outcome::ReactionRemoved;
     };
 
-    // Moderação desde a saída: domínio ou ator bloqueado não entra; se já
-    // tinha entrado antes do bloqueio, sai agora.
-    let blocked = store.is_blocked(&payload.source).unwrap_or(false)
-        || mention
-            .actor
-            .profile_url
-            .as_deref()
-            .is_some_and(|profile| store.is_blocked(profile).unwrap_or(false))
-        || mention
-            .actor
-            .native_id
-            .as_deref()
-            .is_some_and(|native| store.is_blocked(native).unwrap_or(false));
-    if blocked {
-        let _ = store.delete_reaction_at(Protocol::IndieWeb, &payload.source, now);
-        let _ = store.complete_queue_item(&item.id, now);
-        return Outcome::ReactionRemoved;
+    // Daqui para a frente é o pipeline único (#10, SPEC-008): blocklist,
+    // anti-eco, dedup/tombstone e sanitização moram lá. A verificação
+    // (fetch guardado + link confirmado) continua sendo desta borda.
+    // Item de webmention sempre nasce de uma entrada; sem ela não há
+    // reação para gravar (defensivo: a fila aceita item sem entrada desde
+    // a migração 4, para o Accept do ActivityPub).
+    if item.entry_id.is_none() {
+        return finish_failure(store, item, "item sem entrada", false, now, now_unix);
     }
-
+    // `created_at` preservado na re-verificação: sem dt-published novo,
+    // vale o da reação já gravada (comportamento do #7).
     let existing = store
         .reaction_by_external(Protocol::IndieWeb, &payload.source)
         .ok()
         .flatten();
-    // Item de webmention sempre nasce de uma entrada; sem ela não há
-    // reação para gravar (defensivo: a fila aceita item sem entrada desde
-    // a migração 4, para o Accept do ActivityPub).
-    let Some(entry_id) = item.entry_id.clone() else {
-        return finish_failure(store, item, "item sem entrada", false, now, now_unix);
-    };
-    let reaction = UniversalReaction {
-        // Upsert preserva o id gravado; o daqui só vale na primeira vez.
-        id: existing
-            .as_ref()
-            .map(|reaction| reaction.id.clone())
-            .unwrap_or_else(|| random_id("reacao")),
-        entry_id,
-        protocol: Protocol::IndieWeb,
-        external_id: payload.source.clone(),
-        reaction_type: mention.reaction_type,
-        actor: mention.actor,
-        content_html: mention.content_html,
-        parent_reaction_id: None,
-        created_at: mention
-            .published_at
-            .or_else(|| {
-                existing
-                    .as_ref()
-                    .map(|reaction| reaction.created_at.clone())
-            })
-            .unwrap_or_else(|| now.to_string()),
-        ingested_at: now.to_string(),
-    };
     let raw = serde_json::json!({
         "source": payload.source,
         "target": payload.target,
@@ -388,10 +354,35 @@ async fn process_inbound(
         "url": mention.url,
     })
     .to_string();
-    match store.upsert_reaction_with_raw(&reaction, Some(&raw)) {
-        Ok(()) => {
+    let candidate = IncomingReactionCandidate {
+        protocol: Protocol::IndieWeb,
+        external_id: payload.source.clone(),
+        target_identifiers: vec![payload.target.clone()],
+        parent_external_id: None,
+        reaction_type: mention.reaction_type,
+        actor: mention.actor,
+        // O parse já sanitizou; o pipeline sanitiza de novo (idempotente)
+        // porque é ele quem garante a allowlist para todo protocolo.
+        raw_content_html: mention.content_html,
+        created_at: mention
+            .published_at
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .map(|reaction| reaction.created_at.clone())
+            })
+            .unwrap_or_else(|| now.to_string()),
+        raw_payload: Some(raw),
+    };
+    match ReactionIngestor::new(store).ingest(&candidate, now) {
+        Ok(IngestOutcome::Stored { .. } | IngestOutcome::Updated { .. }) => {
             let _ = store.complete_queue_item(&item.id, now);
             Outcome::ReactionStored
+        }
+        // Bloqueada, eco ou tombstone: a reação não está (mais) aqui.
+        Ok(IngestOutcome::Discarded(_)) => {
+            let _ = store.complete_queue_item(&item.id, now);
+            Outcome::ReactionRemoved
         }
         Err(error) => finish_failure(store, item, &error.to_string(), true, now, now_unix),
     }

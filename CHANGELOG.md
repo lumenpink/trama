@@ -83,3 +83,16 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `Host` assinado inclui a porta não padrão, como o cliente HTTP manda.
 - ActivityPub entrada e entrega: inbox com assinatura HTTP verificada,
   seguidores, Accept assinado e entrega com retry pela fila (#9, PR #21).
+- Pipeline único de reações (#10, SPEC-008): crate `trama-reactions` com
+  o `ReactionIngestor` do ADR-004 — blocklist, resolução de alvo (URL
+  canônica, sindicação, CID, reação pai), anti-eco, dedup com tombstone
+  e sanitização, nesta ordem e com cada decisão no diário de auditoria
+  `reaction_ingest_log` (migração 5). Webmention e inbox AP migrados
+  para o pipeline sem mudar o comportamento observável; Delete/Undo
+  viram tombstone pela porta única. Caixa unificada de reações (lista
+  ordenada, contadores por tipo e por protocolo, filtro por protocolo,
+  tombstone visível quando pedido) consumida pela página canônica.
+  Reply routing: resposta sai só pela rede de origem da reação
+  (webmention para `indie_web`, entrega AP para a inbox pessoal do ator
+  para `activity_pub`, nenhum canal para protocolo sem adapter), um
+  item só na fila, nunca cruzando rede. Polling/backfill fora da fatia.

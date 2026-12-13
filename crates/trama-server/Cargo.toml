@@ -15,6 +15,10 @@ trama-core = { path = "../trama-core" }
 trama-storage-sqlite = { path = "../trama-storage-sqlite" }
 trama-adapter-indieweb = { path = "../trama-adapter-indieweb" }
 trama-adapter-activitypub = { path = "../trama-adapter-activitypub" }
+# Pipeline único de reações (#10): ingestão, caixa unificada e reply
+# routing moram na crate própria; o servidor só produz candidatos na
+# borda e consome a caixa na página.
+trama-reactions = { path = "../trama-reactions" }
 # Assinar a entrega ActivityPub é da identidade (dona da chave privada);
 # o servidor só pede a assinatura do texto que o adapter montou (#9).
 trama-identity = { path = "../trama-identity" }

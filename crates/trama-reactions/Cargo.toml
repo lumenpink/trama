@@ -1,0 +1,28 @@
+[package]
+name = "trama-reactions"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pipeline único de ingestão de reações do Trama (ADR-004/SPEC-008): blocklist, resolução de alvo, anti-eco, dedup, caixa unificada e reply routing pela rede de origem"
+
+[lints]
+workspace = true
+
+[dependencies]
+trama-core = { path = "../trama-core" }
+trama-storage-sqlite = { path = "../trama-storage-sqlite" }
+# Sanitização allowlist compartilhada e renderização da resposta: a
+# fronteira de borda da IndieWeb é quem já sanitiza para os dois
+# protocolos desde o #7/#9 — o pipeline herda, não duplica.
+trama-adapter-indieweb = { path = "../trama-adapter-indieweb" }
+# Montar o Create da resposta AP é tradução do adapter (#8); o pipeline
+# só decide o canal e enfileira.
+trama-adapter-activitypub = { path = "../trama-adapter-activitypub" }
+serde_json = "1.0"
+rand = "0.8"
+url = "2.5"
+
+[dev-dependencies]
+serde_json = "1.0"

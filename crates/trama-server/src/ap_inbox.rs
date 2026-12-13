@@ -21,11 +21,13 @@
 //!    tocar em nada — replay legítimo de instância que não viu o
 //!    primeiro 202 não duplica reação, seguidora nem Accept.
 //! 5. **Dispatch**: Follow/Undo viram grafo local e Accept enfileirado;
-//!    Create/Update/Like/Announce/Delete viram `UniversalReaction` pelo
-//!    pipeline do ADR-004 (alvo resolvido por URL canônica, sindicação ou
-//!    reação pai; alvo inexistente é **descartado em silêncio** com 202,
-//!    sem gravar lixo e sem virar oráculo de existência); Block remoto
-//!    vira blocklist local do ator e encerra a relação de seguidora.
+//!    Create/Update/Like/Announce viram candidato ao pipeline único de
+//!    reações (#10, `trama-reactions`: resolução de alvo, anti-eco,
+//!    dedup/tombstone e sanitização moram lá; alvo inexistente é
+//!    **descartado em silêncio** com 202, sem gravar lixo e sem virar
+//!    oráculo de existência); Delete/Undo de reação viram tombstone
+//!    pelo pipeline; Block remoto vira blocklist local do ator e
+//!    encerra a relação de seguidora.
 //!
 //! Reação ingerida nunca entra na fila de saída (barreira de eco do
 //! ADR-004): a única coisa enfileirada aqui é o `Accept` de Follow, que
@@ -37,16 +39,14 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde_json::Value;
 use trama_adapter_activitypub::{
     accept_activity, build_signing_string, digest_matches, parse_actor_document, parse_http_date,
     parse_signature_header, value_id, verify_rsa_sha256, webfinger_self_href, ApProfile,
     RemoteActorDoc, REQUIRED_POST_HEADERS,
 };
-use trama_adapter_indieweb::sanitize_html;
-use trama_core::{Protocol, ReactionActor, ReactionType, UniversalReaction};
+use trama_core::{IncomingReactionCandidate, Protocol, ReactionActor, ReactionType};
+use trama_reactions::ReactionIngestor;
 use trama_storage_sqlite::{RemoteActor, SqliteStore};
 use url::Url;
 
@@ -62,17 +62,6 @@ const KEY_CACHE_TTL_SECS: i64 = 24 * 3600;
 
 /// Teto do corpo de uma atividade aceita na porta.
 const MAX_ACTIVITY_BYTES: usize = 1024 * 1024;
-
-/// Teto de caracteres do conteúdo de uma reação ingerida (o mesmo teto
-/// declarado no Webmention, #7).
-const MAX_CONTENT_CHARS: usize = 10_000;
-
-fn random_id(prefix: &str) -> String {
-    let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("{prefix}-{hex}")
-}
 
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
@@ -496,8 +485,8 @@ fn undo(
                 }
                 "Like" | "Announce" => {
                     if let Some(inner_id) = text(object, "id") {
-                        store
-                            .delete_reaction_at(Protocol::ActivityPub, &inner_id, now)
+                        ReactionIngestor::new(store)
+                            .tombstone(Protocol::ActivityPub, &inner_id, now)
                             .map_err(|error| error.to_string())?;
                     }
                 }
@@ -512,41 +501,13 @@ fn undo(
         // Undo por referência (só o id da atividade desfeita): melhor
         // esforço — tombstone da reação com esse external_id, se houver.
         Value::String(id) => {
-            store
-                .delete_reaction_at(Protocol::ActivityPub, id, now)
+            ReactionIngestor::new(store)
+                .tombstone(Protocol::ActivityPub, id, now)
                 .map_err(|error| error.to_string())?;
         }
         _ => {}
     }
     Ok(())
-}
-
-/// Resolve o alvo local de uma interação: URL canônica direta, índice de
-/// sindicações, ou reação conhecida (resposta a resposta herda a entrada
-/// da raiz e ganha a reação pai). `None` é alvo de outra casa.
-fn resolve_target(
-    store: &SqliteStore,
-    target: &str,
-) -> Result<Option<(String, Option<String>)>, String> {
-    if let Some(entry) = store
-        .entry_by_canonical_url(target)
-        .map_err(|error| error.to_string())?
-    {
-        return Ok(Some((entry.id, None)));
-    }
-    if let Some(entry_id) = store
-        .resolve_syndication(Protocol::ActivityPub, target)
-        .map_err(|error| error.to_string())?
-    {
-        return Ok(Some((entry_id, None)));
-    }
-    if let Some(parent) = store
-        .reaction_by_external(Protocol::ActivityPub, target)
-        .map_err(|error| error.to_string())?
-    {
-        return Ok(Some((parent.entry_id, Some(parent.id))));
-    }
-    Ok(None)
 }
 
 fn reaction_actor(doc: &RemoteActorDoc) -> ReactionActor {
@@ -586,47 +547,50 @@ fn create_or_update(
     if doc.id == profile.actor_uri() {
         return Ok(());
     }
+    // A gravação é do pipeline único (#10, SPEC-008): resolução de alvo,
+    // anti-eco, dedup/tombstone e sanitização moram lá. Os alvos do
+    // candidato são o inReplyTo e — para o Update de objeto já ingerido
+    // que chega sem inReplyTo útil — a URL canônica da entrada da reação
+    // existente, que resolve para a mesma entrada e preserva o pai pelo
+    // upsert (comportamento do #9).
     let existing = store
         .reaction_by_external(Protocol::ActivityPub, &object_id)
         .map_err(|error| error.to_string())?;
-    let resolved = match object.get("inReplyTo").and_then(value_id) {
-        Some(target) => resolve_target(store, &target)?,
-        None => None,
-    };
-    let (entry_id, parent_reaction_id) = match (resolved, &existing) {
-        (Some(found), _) => found,
-        // Update de objeto já ingerido pode vir sem inReplyTo útil: a
-        // entrada é a da reação existente.
-        (None, Some(existing)) => (
-            existing.entry_id.clone(),
-            existing.parent_reaction_id.clone(),
-        ),
-        // Alvo inexistente: descarte silencioso do ADR-004.
-        (None, None) => return Ok(()),
-    };
-    let content_html = text(object, "content").map(|content| {
-        let clean = sanitize_html(&content);
-        clean.chars().take(MAX_CONTENT_CHARS).collect::<String>()
-    });
-    let reaction = UniversalReaction {
-        id: existing
-            .as_ref()
-            .map(|reaction| reaction.id.clone())
-            .unwrap_or_else(|| random_id("reacao")),
-        entry_id,
+    let mut target_identifiers: Vec<String> = Vec::new();
+    if let Some(target) = object.get("inReplyTo").and_then(value_id) {
+        target_identifiers.push(target);
+    }
+    if let Some(existing) = &existing {
+        if let Some(entry) = store
+            .entry_by_id(&existing.entry_id)
+            .map_err(|error| error.to_string())?
+        {
+            target_identifiers.push(entry.canonical_url);
+        }
+    }
+    if target_identifiers.is_empty() {
+        // Sem inReplyTo e sem reação existente: nada a ancorar.
+        return Ok(());
+    }
+    let candidate = IncomingReactionCandidate {
         protocol: Protocol::ActivityPub,
         external_id: object_id,
+        target_identifiers,
+        parent_external_id: None,
         reaction_type: ReactionType::Reply,
         actor: reaction_actor(doc),
-        content_html,
-        parent_reaction_id,
+        // Cru de propósito: quem sanitiza (allowlist + teto) é o pipeline.
+        raw_content_html: text(object, "content"),
         created_at: text(object, "published")
             .or_else(|| text(activity, "published"))
             .unwrap_or_else(|| now.to_string()),
-        ingested_at: now.to_string(),
+        raw_payload: Some(activity.to_string()),
     };
-    store
-        .upsert_reaction_with_raw(&reaction, Some(&activity.to_string()))
+    // Descarte do pipeline (alvo de outra casa, eco, tombstone) é o
+    // descarte silencioso do ADR-004: 202 já foi prometido na porta.
+    ReactionIngestor::new(store)
+        .ingest(&candidate, now)
+        .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
@@ -644,35 +608,26 @@ fn simple_reaction(
     let Some(target) = value_id(object) else {
         return Ok(());
     };
-    let Some((entry_id, _)) = resolve_target(store, &target)? else {
-        // Like/Announce sobre objeto de outra casa: não é reação nossa.
-        return Ok(());
-    };
     // external_id é o id da atividade (SPEC-006 §5): é ele que o Undo e
     // o Delete referenciam depois. Sem id na atividade, a chave
     // determinística ator+alvo+tipo mantém a dedup de pé.
     let external_id = text(activity, "id")
         .unwrap_or_else(|| format!("{}#{}#{}", target, reaction_type.as_str(), doc.id));
-    let existing = store
-        .reaction_by_external(Protocol::ActivityPub, &external_id)
-        .map_err(|error| error.to_string())?;
-    let reaction = UniversalReaction {
-        id: existing
-            .as_ref()
-            .map(|reaction| reaction.id.clone())
-            .unwrap_or_else(|| random_id("reacao")),
-        entry_id,
+    let candidate = IncomingReactionCandidate {
         protocol: Protocol::ActivityPub,
         external_id,
+        target_identifiers: vec![target],
+        parent_external_id: None,
         reaction_type,
         actor: reaction_actor(doc),
-        content_html: None,
-        parent_reaction_id: None,
+        raw_content_html: None,
         created_at: text(activity, "published").unwrap_or_else(|| now.to_string()),
-        ingested_at: now.to_string(),
+        raw_payload: Some(activity.to_string()),
     };
-    store
-        .upsert_reaction_with_raw(&reaction, Some(&activity.to_string()))
+    // Alvo de outra casa cai no descarte silencioso do pipeline.
+    ReactionIngestor::new(store)
+        .ingest(&candidate, now)
+        .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
@@ -695,8 +650,8 @@ fn delete(
             .map_err(|error| error.to_string())?;
         return Ok(());
     }
-    store
-        .delete_reaction_at(Protocol::ActivityPub, &target, now)
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    ReactionIngestor::new(store)
+        .tombstone(Protocol::ActivityPub, &target, now)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
