@@ -16,7 +16,10 @@
 //! anuncia `authorization_endpoint` e `token_endpoint` no `Link`
 //! header e nas tags `<link>`, e `GET
 //! /.well-known/oauth-authorization-server` serve a metadata
-//! RFC 8414. Os fluxos dos endpoints são dos tickets #29 e #30.
+//! RFC 8414. Endpoint de autorização (ticket #29, SPEC-013): `GET`/
+//! `POST /auth/authorize` com login reaproveitado do cliente web,
+//! consentimento, PKCE S256 obrigatório e `redirect_uri` validado
+//! contra o declarado pelo cliente. A troca do código é do #30.
 //!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
@@ -228,6 +231,10 @@ fn router_full(
         .route(
             "/.well-known/oauth-authorization-server",
             get(indieauth::oauth_authorization_server_metadata),
+        )
+        .route(
+            trama_adapter_indieweb::AUTHORIZATION_ENDPOINT_PATH,
+            get(indieauth::authorize_page).post(indieauth::authorize_submit),
         )
         .route("/.well-known/webfinger", get(activitypub::webfinger))
         .route(

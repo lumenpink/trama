@@ -30,8 +30,9 @@ mod webmention;
 
 pub use feeds::{atom_feed, json_feed};
 pub use indieauth::{
-    authorization_endpoint_url, token_endpoint_url, AUTHORIZATION_ENDPOINT_PATH,
-    TOKEN_ENDPOINT_PATH,
+    authorization_endpoint_url, client_display_name, discover_redirect_uris, parse_client_metadata,
+    same_origin, token_endpoint_url, validate_client_id, ClientMetadata,
+    AUTHORIZATION_ENDPOINT_PATH, TOKEN_ENDPOINT_PATH,
 };
 pub use markdown::{sanitize_html, JoajuRenderer, MarkdownRenderer, RenderError};
 pub use render::{
