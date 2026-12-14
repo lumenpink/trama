@@ -4,10 +4,24 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versionamento
 [SemVer](https://semver.org/lang/pt-BR/).
 
-## [Não publicado]
+## [0.1.0] — 2026-12-13
+
+Primeira fatia completa (meta #2): IndieWeb + ActivityPub publicando de
+verdade, provados entre duas instâncias Trama reais rodando localmente
+(`docs/LAUDO-0.1.0.md`). A tag `v0.1.0` sai do merge final aprovado —
+procedimento registrado no laudo. Guia de operação em
+`docs/OPERACAO.md`.
 
 ### Adicionado
 
+- Release 0.1.0 (#14; PR empilhado sobre o #25): prova de ponta a
+  ponta executável entre duas instâncias Trama
+  (`tests/release_e2e.rs`) — post pelo compositor, Follow/Accept
+  assinados, Like via ActivityPub e resposta via webmention agregados
+  na mesma caixa, página canônica exibindo as reações. Correção achada
+  pela prova: "própria casa" no webmention agora compara a autoridade
+  (host + porta efetiva), não só o host — menção entre instâncias no
+  mesmo host em portas diferentes não é mais engolida como auto-eco.
 - Moderação operável (#13, SPEC-011; PR empilhado sobre o #24):
   página `/admin/moderation` com bloquear/desbloquear ator e domínio
   (bloqueio tombstoneia retroativamente as reações do alvo, encerra
@@ -135,3 +149,4 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 - SPEC-011: moderação operável — semânticas de bloquear/silenciar,
   visibilidade `followers`, diário de moderação e seguidora pendente (#13).
 - Moderação operável aprovada no resumo final da fatia.
+- Release 0.1.0 aprovada no resumo final da fatia.

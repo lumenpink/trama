@@ -48,6 +48,16 @@ pub struct MentionData {
 /// Duas URLs são "a mesma" para fins de menção? Fragmento não conta, barra
 /// final no caminho não conta, esquema/host/porta padrão o parser já
 /// normaliza. Query conta: `?p=1` e `?p=2` são posts diferentes.
+/// Autoridade de uma URL para comparações de "mesma casa": host em
+/// minúsculas + porta efetiva (a explícita ou o padrão do esquema).
+pub fn authority_of(url: &Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    match url.port_or_known_default() {
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host),
+    }
+}
+
 pub fn urls_equivalent(a: &Url, b: &Url) -> bool {
     fn chave(url: &Url) -> String {
         let mut url = url.clone();
@@ -494,9 +504,12 @@ fn split_link_header(header: &str) -> Vec<String> {
 /// apontar para a própria casa e sem a própria URL canônica.
 pub fn outbound_targets(entry: &UniversalEntry) -> Vec<String> {
     let canonical = Url::parse(&entry.canonical_url).ok();
-    let own_host = canonical
-        .as_ref()
-        .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
+    // "Própria casa" é a autoridade (host + porta efetiva), não só o
+    // host: duas instâncias no mesmo host em portas diferentes — duas
+    // Trama locais, ou serviços vizinhos no mesmo domínio — são casas
+    // diferentes e webmention entre elas é legítima. Comparar só o host
+    // engolia a menção (achado da prova entre instâncias do #14).
+    let own_authority = canonical.as_ref().and_then(authority_of);
     let mut targets: Vec<String> = Vec::new();
     let push = |candidate: &str, targets: &mut Vec<String>| {
         let Ok(url) = Url::parse(candidate.trim()) else {
@@ -505,7 +518,7 @@ pub fn outbound_targets(entry: &UniversalEntry) -> Vec<String> {
         if !matches!(url.scheme(), "http" | "https") {
             return;
         }
-        if url.host_str().map(str::to_ascii_lowercase) == own_host {
+        if authority_of(&url) == own_authority {
             return;
         }
         if canonical

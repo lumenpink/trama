@@ -31,6 +31,20 @@ actor, Note/Article/Image, inbox com like/reply/announce agregados), cliente
 web base e os tipos note, article, photo, reply, like, repost e bookmark.
 Micropub, Passkeys e PWA offline ficam para depois, quando houver uso pedindo.
 
+## Como rodar
+
+```sh
+cargo build --release
+export TRAMA_DB=/srv/trama/trama.db TRAMA_SECRETS_DIR=/srv/trama/secrets
+export TRAMA_HANDLE=lumen TRAMA_BASE_URL=https://lumen.pink TRAMA_PASSWORD='<senha forte>'
+target/release/trama-identity setup   # uma vez: identidade + chaves novas
+target/release/trama-server           # serve em TRAMA_BIND (padrão 127.0.0.1:3000)
+```
+
+Guia completo de operação (variáveis, proxy reverso, backup de banco +
+mídia + segredos) em `docs/OPERACAO.md`. O laudo da 0.1.0, com a prova
+entre duas instâncias, está em `docs/LAUDO-0.1.0.md`.
+
 ## Documentação
 
 - `docs/adr/` — decisões de arquitetura (ADR-001 a ADR-006). O ADR-002 está

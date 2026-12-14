@@ -269,8 +269,12 @@ async fn process_inbound(
 
     // Auto-eco: menção vinda da própria casa não vira reação (ADR-004).
     // A página canônica exibe reações como u-comment, mas um link interno
-    // entre posts também não é reação de terceiro.
-    if source.host_str() == target.host_str() {
+    // entre posts também não é reação de terceiro. "Própria casa" é a
+    // autoridade (host + porta efetiva): outra instância no mesmo host
+    // em porta diferente é terceiro legítimo (#14).
+    if trama_adapter_indieweb::authority_of(&source)
+        == trama_adapter_indieweb::authority_of(&target)
+    {
         let _ = ReactionIngestor::new(store).tombstone(Protocol::IndieWeb, &payload.source, now);
         let _ = store.complete_queue_item(&item.id, now);
         return Outcome::ReactionRemoved;
