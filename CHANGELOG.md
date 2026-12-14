@@ -26,6 +26,21 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   resgate (`trama_identity::redeem_auth_code`: consome na primeira
   tentativa, confere expiração, vínculo e PKCE) nasce pronta para o
   token endpoint do #30.
+- IndieAuth — token endpoint e verificação (#30, SPEC-014; PR
+  empilhado sobre o #29): `POST /auth/token` troca o código de
+  autorização por access token, conferindo PKCE, cliente, redirect
+  e validade pela primitiva de resgate do #29 (tentativa errada
+  queima o código; erros no formato OAuth, sem detalhe interno).
+  Com escopos, a resposta traz `me`, `access_token`, `token_type`
+  e `scope`; sem escopo (fluxo de identidade, o do IndieLogin),
+  só o `me` e nenhum token nasce. O access token mora no mesmo
+  cofre dos tokens de API, marcado com origem `indieauth` e o
+  `client_id` (migração 9: colunas `origin` e `client_id` em
+  `api_tokens`), e a revogação é a mesma via da CLI — que passa a
+  mostrar a origem na listagem. `GET /auth/token` é o endpoint de
+  verificação para servidores de recurso: Bearer válido devolve
+  `me`, `client_id` e `scope` (token de API verifica igual, com
+  `client_id` nulo); inválido ou revogado é 401.
 
 ## [0.1.0] — 2026-12-13
 
