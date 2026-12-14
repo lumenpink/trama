@@ -119,3 +119,4 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   (webmention para `indie_web`, entrega AP para a inbox pessoal do ator
   para `activity_pub`, nenhum canal para protocolo sem adapter), um
   item só na fila, nunca cruzando rede. Polling/backfill fora da fatia.
+- Mídia local aprovada no resumo final da fatia.
