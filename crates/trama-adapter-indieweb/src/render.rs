@@ -86,6 +86,9 @@ fn page_shell(
         .map(|url| format!("<link rel=\"canonical\" href=\"{}\">\n", escape_attr(url)))
         .unwrap_or_default();
     let base = profile.base_url.trim_end_matches('/');
+    let authorization_endpoint =
+        escape_attr(&crate::indieauth::authorization_endpoint_url(base));
+    let token_endpoint = escape_attr(&crate::indieauth::token_endpoint_url(base));
     format!(
         "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
@@ -93,6 +96,8 @@ fn page_shell(
          <link rel=\"alternate\" type=\"application/atom+xml\" title=\"Atom\" href=\"{base}/feed.xml\">\n\
          <link rel=\"alternate\" type=\"application/feed+json\" title=\"JSON Feed\" href=\"{base}/feed.json\">\n\
          <link rel=\"webmention\" href=\"{base}/webmention\">\n\
+         <link rel=\"authorization_endpoint\" href=\"{authorization_endpoint}\">\n\
+         <link rel=\"token_endpoint\" href=\"{token_endpoint}\">\n\
          </head>\n<body>\n{body}</body>\n</html>\n",
         escape_text(title)
     )

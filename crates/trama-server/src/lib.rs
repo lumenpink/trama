@@ -12,6 +12,12 @@
 //! negotiation na URL canônica (JSON-LD para o Fediverso, HTML mf2 para
 //! navegador). Inbox, seguidoras e entrega são o #9.
 //!
+//! IndieAuth — descoberta e metadata (ticket #28, SPEC-012): a home
+//! anuncia `authorization_endpoint` e `token_endpoint` no `Link`
+//! header e nas tags `<link>`, e `GET
+//! /.well-known/oauth-authorization-server` serve a metadata
+//! RFC 8414. Os fluxos dos endpoints são dos tickets #29 e #30.
+//!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
 //! genérico de post: tradução é só de borda, nos dois sentidos.
@@ -36,6 +42,7 @@ mod admin;
 mod ap_delivery;
 mod ap_inbox;
 mod fetch;
+mod indieauth;
 mod moderation;
 mod webmention;
 
@@ -218,6 +225,10 @@ fn router_full(
         .route("/healthz", get(healthz))
         .route("/webmention", post(webmention_receive))
         .route("/webmention/{id}", get(webmention_status))
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(indieauth::oauth_authorization_server_metadata),
+        )
         .route("/.well-known/webfinger", get(activitypub::webfinger))
         .route(
             "/.well-known/nodeinfo",
@@ -365,8 +376,19 @@ async fn home(State(state): State<Arc<AppState>>) -> Response {
     };
     // Stream generoso; a filtragem por visibilidade é do adapter.
     let entries = state.store.recent_entries(50).unwrap_or_default();
+    // Descoberta IndieAuth (#28): os endpoints de autorização e de
+    // token entram como link-values no MESMO Link header do
+    // webmention; as tags <link> equivalentes o adapter emite no HTML.
+    let (link_name, webmention_value) = webmention_link_header(&profile);
+    let link_header = (
+        link_name,
+        format!(
+            "{webmention_value}, {}",
+            indieauth::discovery_link_values(&profile)
+        ),
+    );
     (
-        [webmention_link_header(&profile)],
+        [link_header],
         Html(render_home(&profile, &entries, &JoajuRenderer)),
     )
         .into_response()

@@ -55,12 +55,19 @@ async fn get(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
 }
 
 /// Valor de um header da resposta crua (nome sem diferenciar caixa).
-fn header<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
+/// Se o header vier repetido em várias linhas, os valores são
+/// juntados com vírgula, como o HTTP permite combinar.
+fn header(raw: &str, name: &str) -> Option<String> {
     let headers = raw.split("\r\n\r\n").next().unwrap_or("");
-    headers.lines().skip(1).find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
-    })
+    let values: Vec<&str> = headers
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
 }
 
 fn body_json(raw: &str) -> serde_json::Value {
@@ -97,11 +104,11 @@ async fn descoberta_pelo_link_header_da_home() {
         "{link}"
     );
     assert_eq!(
-        url_anunciada(link, "authorization_endpoint"),
+        url_anunciada(&link, "authorization_endpoint"),
         format!("{BASE}/auth/authorize")
     );
     assert_eq!(
-        url_anunciada(link, "token_endpoint"),
+        url_anunciada(&link, "token_endpoint"),
         format!("{BASE}/auth/token")
     );
 }
@@ -131,11 +138,11 @@ async fn metadata_rfc8414_coerente_com_o_anunciado() {
     let addr = serve(store_com_perfil()).await;
 
     let (_, home) = get(addr, "/").await;
-    let link = header(&home, "link").expect("home sem Link header").to_string();
+    let link = header(&home, "link").expect("home sem Link header");
 
     let (status, raw) = get(addr, "/.well-known/oauth-authorization-server").await;
     assert_eq!(status, 200);
-    let content_type = header(&raw, "content-type").unwrap_or("");
+    let content_type = header(&raw, "content-type").unwrap_or_default();
     assert!(
         content_type.starts_with("application/json"),
         "{content_type}"

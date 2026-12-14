@@ -23,11 +23,16 @@
 //!   citar HTML de terceiro e o Joaju deixa HTML cru passar.
 
 mod feeds;
+mod indieauth;
 mod markdown;
 mod render;
 mod webmention;
 
 pub use feeds::{atom_feed, json_feed};
+pub use indieauth::{
+    authorization_endpoint_url, token_endpoint_url, AUTHORIZATION_ENDPOINT_PATH,
+    TOKEN_ENDPOINT_PATH,
+};
 pub use markdown::{sanitize_html, JoajuRenderer, MarkdownRenderer, RenderError};
 pub use render::{
     entry_collection, entry_path, is_listable, is_publicly_renderable, render_entry_fragment,
