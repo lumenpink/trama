@@ -24,6 +24,12 @@
 //! sobre a mesma `federation_queue` do Webmention. Assinar é da
 //! identidade: sem chave carregada (`TRAMA_SECRETS_DIR`), o inbox
 //! verifica (chave pública remota basta) mas nada sai daqui.
+//!
+//! Mídia local (ticket #12, SPEC-010): `GET /media/{arquivo}` serve os
+//! arquivos nomeados por hash do diretório de mídia (content-type do
+//! tipo real, cache imutável, sem listagem), e `POST /admin/media/upload`
+//! recebe o upload do compositor — o pipeline (tipo detectado do
+//! conteúdo, imagem re-encodada sem EXIF, variantes) é da `trama-media`.
 
 mod activitypub;
 mod admin;
@@ -74,6 +80,10 @@ pub struct AppState {
     /// Cliente web da operadora (#11): presente só quando há segredo de
     /// sessão carregado. Sem ele, `/admin*` responde 503.
     pub admin: Option<AdminState>,
+    /// Mídia local (#12): diretório ao lado do banco onde a
+    /// `trama-media` grava. Sem ele, `/media/*` é 404 e o upload do
+    /// compositor responde erro — a face pública segue de pé.
+    pub media: Option<trama_media::MediaStore>,
 }
 
 /// Monta o roteador da face pública, com fetch de produção (anti-SSRF sem
@@ -89,7 +99,7 @@ pub fn router_with_fetcher(
     fetcher: GuardedFetcher,
     spawn_worker: bool,
 ) -> Router {
-    router_full(store, fetcher, spawn_worker, None, None)
+    router_full(store, fetcher, spawn_worker, None, None, None)
 }
 
 /// Roteador completo, com a chave de assinatura da entrega ActivityPub.
@@ -99,7 +109,7 @@ pub fn router_with_signer(
     spawn_worker: bool,
     signer: Option<trama_identity::ApSigner>,
 ) -> Router {
-    router_full(store, fetcher, spawn_worker, signer, None)
+    router_full(store, fetcher, spawn_worker, signer, None, None)
 }
 
 /// Roteador com o cliente web da operadora (#11): sessão HMAC carregada
@@ -117,6 +127,27 @@ pub fn router_with_admin(
         spawn_worker,
         signer,
         session.map(AdminState::new),
+        None,
+    )
+}
+
+/// Roteador completo com mídia local (#12): `media` é o diretório onde a
+/// `trama-media` grava e de onde `/media/{arquivo}` serve.
+pub fn router_with_media(
+    store: SqliteStore,
+    fetcher: GuardedFetcher,
+    spawn_worker: bool,
+    signer: Option<trama_identity::ApSigner>,
+    session: Option<trama_identity::SessionSigner>,
+    media: Option<trama_media::MediaStore>,
+) -> Router {
+    router_full(
+        store,
+        fetcher,
+        spawn_worker,
+        signer,
+        session.map(AdminState::new),
+        media,
     )
 }
 
@@ -126,6 +157,7 @@ fn router_full(
     spawn_worker: bool,
     signer: Option<trama_identity::ApSigner>,
     admin: Option<AdminState>,
+    media: Option<trama_media::MediaStore>,
 ) -> Router {
     Router::new()
         .route("/", get(home))
@@ -156,6 +188,8 @@ fn router_full(
         )
         .route("/admin/health", get(admin::health_page))
         .route("/admin/queue/{id}/retry", post(admin::queue_retry))
+        .route("/admin/media/upload", post(admin::media_upload))
+        .route("/media/{file}", get(serve_media))
         .route("/feed.xml", get(feed_atom))
         .route("/feed.json", get(feed_json))
         .route("/healthz", get(healthz))
@@ -182,6 +216,7 @@ fn router_full(
             spawn_worker,
             signer,
             admin,
+            media,
         }))
 }
 
@@ -263,6 +298,38 @@ pub(crate) fn unavailable() -> Response {
         Html("<!DOCTYPE html><html lang=\"pt-BR\"><body><h1>Trama ainda não configurado</h1><p>Rode o setup de identidade primeiro.</p></body></html>"),
     )
         .into_response()
+}
+
+/// GET /media/{arquivo}: serve mídia local nomeada por hash. O nome
+/// passa pela validação estrita da `trama-media` (padrão de hash +
+/// extensão conhecida); qualquer outra coisa é o mesmo 404 de sempre,
+/// sem listagem de diretório e sem tocar em caminho fora do diretório.
+/// O nome é o hash do conteúdo, então o cache é imutável por construção.
+async fn serve_media(State(state): State<Arc<AppState>>, Path(file): Path<String>) -> Response {
+    let Some(media) = &state.media else {
+        return not_found().await;
+    };
+    let Some((path, mime)) = media.resolve(&file) else {
+        return not_found().await;
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, mime.to_string()),
+                (
+                    header::CACHE_CONTROL,
+                    "public, max-age=31536000, immutable".to_string(),
+                ),
+                (
+                    header::HeaderName::from_static("x-content-type-options"),
+                    "nosniff".to_string(),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => not_found().await,
+    }
 }
 
 async fn healthz() -> &'static str {
