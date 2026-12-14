@@ -86,8 +86,7 @@ fn page_shell(
         .map(|url| format!("<link rel=\"canonical\" href=\"{}\">\n", escape_attr(url)))
         .unwrap_or_default();
     let base = profile.base_url.trim_end_matches('/');
-    let authorization_endpoint =
-        escape_attr(&crate::indieauth::authorization_endpoint_url(base));
+    let authorization_endpoint = escape_attr(&crate::indieauth::authorization_endpoint_url(base));
     let token_endpoint = escape_attr(&crate::indieauth::token_endpoint_url(base));
     format!(
         "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n\

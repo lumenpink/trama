@@ -27,11 +27,7 @@ pub fn authorization_endpoint_url(base_url: &str) -> String {
 
 /// URL completa do token endpoint para a `base_url` da operadora.
 pub fn token_endpoint_url(base_url: &str) -> String {
-    format!(
-        "{}{}",
-        base_url.trim_end_matches('/'),
-        TOKEN_ENDPOINT_PATH
-    )
+    format!("{}{}", base_url.trim_end_matches('/'), TOKEN_ENDPOINT_PATH)
 }
 
 #[cfg(test)]

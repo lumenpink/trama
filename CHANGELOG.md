@@ -4,6 +4,18 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versionamento
 [SemVer](https://semver.org/lang/pt-BR/).
 
+## [Unreleased]
+
+### Adicionado
+
+- IndieAuth — descoberta e metadata (#28, SPEC-012): a home anuncia
+  `authorization_endpoint` (`/auth/authorize`) e `token_endpoint`
+  (`/auth/token`) no `Link` header e nas tags `<link>`, e
+  `/.well-known/oauth-authorization-server` serve a metadata
+  RFC 8414 (issuer da instância, `response_types_supported: ["code"]`,
+  PKCE S256, escopos do ADR-005). Os fluxos dos endpoints são os
+  tickets #29 e #30.
+
 ## [0.1.0] — 2026-12-13
 
 Primeira fatia completa (meta #2): IndieWeb + ActivityPub publicando de

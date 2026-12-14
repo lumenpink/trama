@@ -159,7 +159,10 @@ async fn metadata_rfc8414_coerente_com_o_anunciado() {
         metadata["token_endpoint"],
         url_anunciada(&link, "token_endpoint")
     );
-    assert_eq!(metadata["response_types_supported"], serde_json::json!(["code"]));
+    assert_eq!(
+        metadata["response_types_supported"],
+        serde_json::json!(["code"])
+    );
     assert_eq!(
         metadata["grant_types_supported"],
         serde_json::json!(["authorization_code"])
