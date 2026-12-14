@@ -51,7 +51,8 @@ pub use discovery::{
     outbox_page_document, webfinger_document,
 };
 pub use inbound::{
-    accept_activity, parse_actor_document, value_id, webfinger_self_href, RemoteActorDoc,
+    accept_activity, parse_actor_document, reject_activity, value_id, webfinger_self_href,
+    RemoteActorDoc,
 };
 pub use object::{
     delete_activity, entry_activity, entry_object, is_federatable, is_publicly_fetchable,
@@ -112,6 +113,14 @@ pub(crate) fn addressing(
             Some((to, vec![PUBLIC.to_string()]))
         }
         Visibility::FederatedOnly => {
+            let mut to = vec![followers];
+            to.extend(extra_to);
+            Some((to, Vec::new()))
+        }
+        // `followers` (SPEC-011): mesmo endereçamento de
+        // `federated_only` — a diferença entre as duas é a face web
+        // futura, não o ActivityPub.
+        Visibility::Followers => {
             let mut to = vec![followers];
             to.extend(extra_to);
             Some((to, Vec::new()))

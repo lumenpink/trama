@@ -36,7 +36,72 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_3,
     MIGRATION_4,
     MIGRATION_5,
+    MIGRATION_6,
+    MIGRATION_7,
 ];
+
+/// Moderação operável (ticket #13, SPEC-011): a visibilidade
+/// `followers` entra no CHECK de `entries`. SQLite não altera CHECK,
+/// então a tabela é recriada copiando os dados, como nas migrações
+/// 3 e 4 — entradas e índices preservados.
+const MIGRATION_6: &str = r#"
+CREATE TABLE entries_new (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    canonical_url TEXT NOT NULL UNIQUE,
+    entry_type TEXT NOT NULL CHECK (entry_type IN (
+        'note','article','photo','audio','video','reply','like','repost',
+        'bookmark','review','read','event','rsvp','checkin','listen','watch'
+    )),
+    visibility TEXT NOT NULL DEFAULT 'public'
+        CHECK (visibility IN ('public','unlisted','private','federated_only','followers')),
+    title TEXT,
+    published_at TEXT NOT NULL,
+    updated_at TEXT,
+    deleted_at TEXT,
+    payload_json TEXT NOT NULL
+);
+INSERT INTO entries_new SELECT * FROM entries ORDER BY rowid;
+DROP TABLE entries;
+ALTER TABLE entries_new RENAME TO entries;
+CREATE INDEX idx_entries_published ON entries(published_at DESC, id DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX idx_entries_type ON entries(entry_type) WHERE deleted_at IS NULL;
+"#;
+
+/// Moderação operável (ticket #13, SPEC-011): o diário de ações **da
+/// operadora** (`moderation_log`, separado do diário de ingestão do
+/// pipeline), os domínios **silenciados** (esconder da caixa sem
+/// rejeitar nem apagar — tabela própria, não é blocklist) e o `Follow`
+/// pendente guardado na íntegra, para aprovar/rejeitar depois com
+/// `Accept`/`Reject` que embutem a atividade original.
+const MIGRATION_7: &str = r#"
+CREATE TABLE moderation_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL CHECK (action IN (
+        'block_actor','unblock_actor','block_domain','unblock_domain',
+        'silence_domain','unsilence_domain','remove_reaction',
+        'approve_follower','reject_follower'
+    )),
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('actor','domain','reaction','follower')),
+    target TEXT NOT NULL,
+    reason TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX idx_moderation_log_recent ON moderation_log(id DESC);
+
+CREATE TABLE silenced_domains (
+    domain TEXT PRIMARY KEY,
+    reason TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE ap_pending_follows (
+    actor_uri TEXT PRIMARY KEY,
+    activity_json TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
+"#;
 
 /// Pipeline único de reações (ticket #10, SPEC-008): diário de auditoria
 /// da ingestão. Cada candidato que chega ao `ReactionIngestor` deixa uma

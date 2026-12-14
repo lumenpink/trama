@@ -127,6 +127,9 @@ pub enum Visibility {
     Private,
     /// Só para as redes federadas, fora da página pública.
     FederatedOnly,
+    /// Só para as seguidoras: federa endereçado à coleção de
+    /// seguidoras e não aparece na página pública (SPEC-011, #13).
+    Followers,
 }
 
 impl Visibility {
@@ -137,6 +140,7 @@ impl Visibility {
             Visibility::Unlisted => "unlisted",
             Visibility::Private => "private",
             Visibility::FederatedOnly => "federated_only",
+            Visibility::Followers => "followers",
         }
     }
 }

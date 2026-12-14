@@ -36,6 +36,7 @@ mod admin;
 mod ap_delivery;
 mod ap_inbox;
 mod fetch;
+mod moderation;
 mod webmention;
 
 pub use admin::AdminState;
@@ -188,6 +189,28 @@ fn router_full(
         )
         .route("/admin/health", get(admin::health_page))
         .route("/admin/queue/{id}/retry", post(admin::queue_retry))
+        .route("/admin/moderation", get(moderation::moderation_page))
+        .route("/admin/moderation/block", post(moderation::block_submit))
+        .route(
+            "/admin/moderation/unblock",
+            post(moderation::unblock_submit),
+        )
+        .route(
+            "/admin/moderation/silence",
+            post(moderation::silence_submit),
+        )
+        .route(
+            "/admin/moderation/unsilence",
+            post(moderation::unsilence_submit),
+        )
+        .route(
+            "/admin/moderation/followers/approve",
+            post(moderation::follower_approve),
+        )
+        .route(
+            "/admin/moderation/followers/reject",
+            post(moderation::follower_reject),
+        )
         .route("/admin/media/upload", post(admin::media_upload))
         .route("/media/{file}", get(serve_media))
         .route("/feed.xml", get(feed_atom))

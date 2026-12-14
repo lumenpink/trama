@@ -239,6 +239,34 @@ pub struct BlocklistEntry {
     pub created_at: String,
 }
 
+/// Uma ação de moderação da operadora no diário (`moderation_log`,
+/// migração 7, SPEC-011). Separado do diário de ingestão do pipeline:
+/// aquele registra decisões automáticas sobre candidatos; este, atos
+/// dela — ação, alvo, motivo opcional e quando.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModerationAction {
+    pub id: i64,
+    /// `block_actor`, `unblock_actor`, `block_domain`, `unblock_domain`,
+    /// `silence_domain`, `unsilence_domain`, `remove_reaction`,
+    /// `approve_follower` ou `reject_follower`.
+    pub action: String,
+    /// `actor`, `domain`, `reaction` ou `follower`.
+    pub target_kind: String,
+    pub target: String,
+    pub reason: Option<String>,
+    pub created_at: String,
+}
+
+/// Domínio silenciado (SPEC-011): as reações dele somem da caixa
+/// unificada sem rejeitar ingestão, sem tombstone e sem tocar em
+/// entrega. Reversível por desenho — diferente de bloquear.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SilencedDomain {
+    pub domain: String,
+    pub reason: Option<String>,
+    pub created_at: String,
+}
+
 /// Perfil da operadora (singleton). Chave privada nunca mora aqui (ADR-005);
 /// só a pública do ActivityPub, para servir no documento do actor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1365,6 +1393,269 @@ impl SqliteStore {
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(map_err)?;
         Ok(entries)
+    }
+
+    // ---- Moderação da operadora (ticket #13, SPEC-011) ----------------
+
+    /// Registra uma ação dela no diário de moderação. Append-only:
+    /// desfazer uma ação é outra linha, nunca edição da anterior.
+    pub fn record_moderation_action(
+        &self,
+        action: &str,
+        target_kind: &str,
+        target: &str,
+        reason: Option<&str>,
+        now: &str,
+    ) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO moderation_log (action, target_kind, target, reason, created_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![action, target_kind, target, reason, now],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Últimas ações de moderação, mais novas primeiro — a página de
+    /// moderação da cliente lê daqui.
+    pub fn moderation_log_recent(&self, limit: u32) -> Result<Vec<ModerationAction>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, action, target_kind, target, reason, created_at
+                 FROM moderation_log ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(map_err)?;
+        let actions = stmt
+            .query_map(params![limit], |row| {
+                Ok(ModerationAction {
+                    id: row.get(0)?,
+                    action: row.get(1)?,
+                    target_kind: row.get(2)?,
+                    target: row.get(3)?,
+                    reason: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(actions)
+    }
+
+    /// Silencia um domínio (normalizado como na blocklist). Repetir
+    /// atualiza o motivo, como no bloqueio.
+    pub fn silence_domain(&self, domain: &str, reason: Option<&str>, now: &str) -> Result<()> {
+        let domain = normalize_block_value("domain", domain);
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO silenced_domains (domain, reason, created_at)
+             VALUES (?1,?2,?3)
+             ON CONFLICT (domain) DO UPDATE SET reason = excluded.reason",
+            params![domain, reason, now],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    pub fn unsilence_domain(&self, domain: &str) -> Result<bool> {
+        let domain = normalize_block_value("domain", domain);
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "DELETE FROM silenced_domains WHERE domain = ?1",
+                params![domain],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    pub fn is_domain_silenced(&self, domain: &str) -> Result<bool> {
+        let domain = normalize_block_value("domain", domain);
+        let conn = self.lock()?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM silenced_domains WHERE domain = ?1)",
+                params![domain],
+                |row| row.get(0),
+            )
+            .map_err(map_err)?;
+        Ok(exists)
+    }
+
+    /// O domínio de um identificador de ator (URI de actor, URL de
+    /// perfil ou de source) está silenciado? É a consulta que a caixa
+    /// unificada faz por reação.
+    pub fn is_actor_domain_silenced(&self, actor_id: &str) -> Result<bool> {
+        match host_of(actor_id) {
+            Some(host) => self.is_domain_silenced(&host),
+            None => Ok(false),
+        }
+    }
+
+    pub fn silenced_domains(&self) -> Result<Vec<SilencedDomain>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT domain, reason, created_at FROM silenced_domains
+                 ORDER BY domain ASC",
+            )
+            .map_err(map_err)?;
+        let domains = stmt
+            .query_map([], |row| {
+                Ok(SilencedDomain {
+                    domain: row.get(0)?,
+                    reason: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(domains)
+    }
+
+    /// Varredura retroativa do bloqueio (SPEC-011): tombstoneia todas
+    /// as reações **vivas** de um ator, casando pelo identificador
+    /// nativo ou pela URL de perfil — as duas formas que a ingestão
+    /// grava. Devolve quantas caíram. Desbloquear não desfaz isto:
+    /// tombstone é também a garantia anti-ressurreição do ADR-004.
+    pub fn tombstone_reactions_by_actor(&self, actor_id: &str, now: &str) -> Result<usize> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE reactions SET deleted_at = ?2
+                 WHERE deleted_at IS NULL
+                   AND (actor_native_id = ?1 OR actor_profile_url = ?1)",
+                params![actor_id, now],
+            )
+            .map_err(map_err)?;
+        Ok(changed)
+    }
+
+    /// Varredura retroativa do bloqueio de domínio: tombstoneia as
+    /// reações vivas cujo ator (identificador nativo ou perfil) mora
+    /// no domínio. O casamento de host é feito em Rust com a mesma
+    /// regra de `is_blocked`, para não divergir por SQL aproximado.
+    pub fn tombstone_reactions_by_domain(&self, domain: &str, now: &str) -> Result<usize> {
+        let domain = normalize_block_value("domain", domain);
+        let live = self.recent_reaction_records(u32::MAX, None, false)?;
+        let mut fallen = 0;
+        for record in live {
+            let actor = &record.reaction.actor;
+            let from_domain = [actor.native_id.as_deref(), actor.profile_url.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|id| host_of(id).as_deref() == Some(domain.as_str()));
+            if from_domain
+                && self.delete_reaction_at(
+                    record.reaction.protocol,
+                    &record.reaction.external_id,
+                    now,
+                )?
+            {
+                fallen += 1;
+            }
+        }
+        Ok(fallen)
+    }
+
+    /// Cancela as entregas pendentes para um domínio (bloqueio,
+    /// SPEC-011): itens `pending`/`failed` da fila cujo destino mora
+    /// no domínio viram `dead` com o motivo em `last_error`. Item em
+    /// envio (`sending`) não é interrompido no meio — a próxima
+    /// tentativa já não existe porque o worker o conclui ou ele cai
+    /// aqui na próxima passada de bloqueio. Devolve quantos cancelou.
+    pub fn cancel_queue_items_for_domain(
+        &self,
+        domain: &str,
+        reason: &str,
+        now: &str,
+    ) -> Result<usize> {
+        let domain = normalize_block_value("domain", domain);
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, destination FROM federation_queue
+                 WHERE status IN ('pending','failed')",
+            )
+            .map_err(map_err)?;
+        let candidates = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        drop(stmt);
+        let mut cancelled = 0;
+        for (id, destination) in candidates {
+            // Destino AP é `ap:{inbox}#{atividade}` e webmention é
+            // `webmention-out:{target}`: nos dois formatos a URL do
+            // destino vem embutida e `host_of` extrai o host dela
+            // (ele corta no primeiro `://`, prefixo não atrapalha).
+            let hit = host_of(&destination).as_deref() == Some(domain.as_str());
+            if hit {
+                cancelled += conn
+                    .execute(
+                        "UPDATE federation_queue
+                         SET status = 'dead', lease_until = NULL,
+                             lease_owner = NULL, last_error = ?2,
+                             updated_at = ?3
+                         WHERE id = ?1 AND status IN ('pending','failed')",
+                        params![id, reason, now],
+                    )
+                    .map_err(map_err)?;
+            }
+        }
+        Ok(cancelled)
+    }
+
+    /// Guarda o `Follow` pendente na íntegra (aprovação manual, #9):
+    /// aprovar/rejeitar depois precisa embutir a atividade original
+    /// no `Accept`/`Reject`, e ela não se reconstrói com id chutado.
+    pub fn save_pending_follow(
+        &self,
+        actor_uri: &str,
+        activity_json: &str,
+        received_at: &str,
+    ) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO ap_pending_follows (actor_uri, activity_json, received_at)
+             VALUES (?1,?2,?3)
+             ON CONFLICT (actor_uri) DO UPDATE SET
+                 activity_json = excluded.activity_json,
+                 received_at = excluded.received_at",
+            params![actor_uri, activity_json, received_at],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    pub fn pending_follow(&self, actor_uri: &str) -> Result<Option<String>> {
+        let conn = self.lock()?;
+        let activity = conn
+            .query_row(
+                "SELECT activity_json FROM ap_pending_follows WHERE actor_uri = ?1",
+                params![actor_uri],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_err)?;
+        Ok(activity)
+    }
+
+    pub fn clear_pending_follow(&self, actor_uri: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "DELETE FROM ap_pending_follows WHERE actor_uri = ?1",
+                params![actor_uri],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
     }
 
     pub fn actor_profile(&self) -> Result<Option<ActorProfile>> {

@@ -580,3 +580,70 @@ fn responder_wm_enfileira_so_webmention() {
     assert_eq!(payload["kind"], "outbound");
     assert_eq!(payload["target"], "https://blog.exemplo/a");
 }
+
+// ---- Silenciar domínio (ticket #13, SPEC-011) ------------------------------
+
+#[test]
+fn dominio_silenciado_some_da_caixa_sem_apagar_e_volta_ao_dessilenciar() {
+    let store = banco();
+    let ingestor = ReactionIngestor::new(&store);
+    // Maria (mastodon.exemplo, AP) e João (blog.exemplo, WM) reagem.
+    ingestor
+        .ingest(
+            &candidato_ap("https://mastodon.exemplo/objects/1", CANONICAL),
+            NOW,
+        )
+        .unwrap();
+    ingestor
+        .ingest(&candidato_wm("https://blog.exemplo/post/1"), NOW)
+        .unwrap();
+    let caixa = unified_inbox(&store, "e1", InboxFilter::default()).unwrap();
+    assert_eq!(caixa.total_live, 2);
+
+    // Silencia o domínio da Maria: some da caixa e dos contadores,
+    // mas continua gravada e viva no storage.
+    store
+        .silence_domain("mastodon.exemplo", Some("ruído"), NOW)
+        .unwrap();
+    let caixa = unified_inbox(&store, "e1", InboxFilter::default()).unwrap();
+    assert_eq!(caixa.total_live, 1);
+    assert_eq!(caixa.reactions.len(), 1);
+    assert_eq!(
+        caixa.reactions[0].reaction.protocol,
+        Protocol::IndieWeb,
+        "só a reação do domínio não silenciado fica visível"
+    );
+    assert_eq!(
+        store.reactions_for_entry("e1").unwrap().len(),
+        2,
+        "silenciar não apaga nem tombstoneia"
+    );
+
+    // Dessilenciar devolve a visão exatamente como estava.
+    store.unsilence_domain("mastodon.exemplo").unwrap();
+    let caixa = unified_inbox(&store, "e1", InboxFilter::default()).unwrap();
+    assert_eq!(caixa.total_live, 2);
+}
+
+#[test]
+fn bloquear_ator_no_storage_barra_ingestao_futura_pelo_pipeline() {
+    let store = banco();
+    // A cliente bloqueia (storage) e o pipeline (#10) obedece: é a
+    // mesma blocklist, sem regra duplicada.
+    store
+        .block(
+            "actor",
+            "https://mastodon.exemplo/users/maria",
+            Some("spam"),
+            NOW,
+        )
+        .unwrap();
+    let outcome = ReactionIngestor::new(&store)
+        .ingest(
+            &candidato_ap("https://mastodon.exemplo/objects/9", CANONICAL),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(outcome, IngestOutcome::Discarded(DiscardReason::Blocked));
+    assert!(store.reactions_for_entry("e1").unwrap().is_empty());
+}
