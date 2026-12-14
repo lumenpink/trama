@@ -91,7 +91,10 @@ pub fn discover_redirect_uris(link_headers: &[String], html: Option<&str>, base:
         for element in doc.select(&selector) {
             let rel = element.attr("rel").unwrap_or_default();
             if rel.split_whitespace().any(|token| token == "redirect_uri") {
-                if let Some(url) = element.attr("href").and_then(|href| resolve_any(base, href)) {
+                if let Some(url) = element
+                    .attr("href")
+                    .and_then(|href| resolve_any(base, href))
+                {
                     push(url);
                 }
             }
@@ -278,10 +281,22 @@ mod tests {
     #[test]
     fn mesma_origem_compara_esquema_host_e_porta() {
         let a = Url::parse("http://127.0.0.1:8080/").unwrap();
-        assert!(same_origin(&a, &Url::parse("http://127.0.0.1:8080/cb").unwrap()));
-        assert!(!same_origin(&a, &Url::parse("http://127.0.0.1:9090/cb").unwrap()));
-        assert!(!same_origin(&a, &Url::parse("https://127.0.0.1:8080/cb").unwrap()));
+        assert!(same_origin(
+            &a,
+            &Url::parse("http://127.0.0.1:8080/cb").unwrap()
+        ));
+        assert!(!same_origin(
+            &a,
+            &Url::parse("http://127.0.0.1:9090/cb").unwrap()
+        ));
+        assert!(!same_origin(
+            &a,
+            &Url::parse("https://127.0.0.1:8080/cb").unwrap()
+        ));
         let b = Url::parse("https://CLIENTE.exemplo/").unwrap();
-        assert!(same_origin(&b, &Url::parse("https://cliente.exemplo:443/cb").unwrap()));
+        assert!(same_origin(
+            &b,
+            &Url::parse("https://cliente.exemplo:443/cb").unwrap()
+        ));
     }
 }

@@ -255,7 +255,10 @@ fn login_form(state: &AppState, error: Option<&str>, next: Option<&str>) -> Resp
         .unwrap_or_default();
     let next_input = next
         .map(|next| {
-            format!("<input type=\"hidden\" name=\"next\" value=\"{}\">", esc(next))
+            format!(
+                "<input type=\"hidden\" name=\"next\" value=\"{}\">",
+                esc(next)
+            )
         })
         .unwrap_or_default();
     let body = format!(

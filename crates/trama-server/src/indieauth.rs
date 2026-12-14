@@ -159,16 +159,16 @@ fn validate_request(query: &AuthorizeQuery) -> Result<AuthorizeRequest, String> 
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .ok_or("client_id é obrigatório")?;
-    let client_id = Url::parse(client_raw)
-        .map_err(|_| "client_id não é uma URL absoluta".to_string())?;
+    let client_id =
+        Url::parse(client_raw).map_err(|_| "client_id não é uma URL absoluta".to_string())?;
     validate_client_id(&client_id)?;
     let redirect_raw = query
         .redirect_uri
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .ok_or("redirect_uri é obrigatório")?;
-    let redirect_uri = Url::parse(redirect_raw)
-        .map_err(|_| "redirect_uri não é uma URL absoluta".to_string())?;
+    let redirect_uri =
+        Url::parse(redirect_raw).map_err(|_| "redirect_uri não é uma URL absoluta".to_string())?;
     if redirect_uri.fragment().is_some() {
         return Err("redirect_uri não pode ter fragmento".to_string());
     }
@@ -287,8 +287,7 @@ async fn fetch_client_info(state: &AppState, client_id: &Url) -> ClientInfo {
                 Url::parse(declared).is_ok_and(|url| urls_equivalent(&url, client_id))
             });
             if declared_by_doc {
-                let mut declared =
-                    discover_redirect_uris(&link_headers, None, &response.final_url);
+                let mut declared = discover_redirect_uris(&link_headers, None, &response.final_url);
                 for raw in &metadata.redirect_uris {
                     if let Ok(url) = response.final_url.join(raw) {
                         if !declared.contains(&url) {
@@ -350,13 +349,13 @@ fn consent_page(
         Some(name) => format!(
             "<strong>{}</strong> (<a href=\"{}\">{}</a>)",
             esc(name),
-            esc(&request.client_id.to_string()),
-            esc(&request.client_id.to_string())
+            esc(request.client_id.as_ref()),
+            esc(request.client_id.as_ref())
         ),
         None => format!(
             "<a href=\"{}\">{}</a>",
-            esc(&request.client_id.to_string()),
-            esc(&request.client_id.to_string())
+            esc(request.client_id.as_ref()),
+            esc(request.client_id.as_ref())
         ),
     };
     let mut scope_block = String::new();
@@ -407,10 +406,10 @@ fn consent_page(
          <input type=\"hidden\" name=\"requested_scope\" value=\"{requested}\">\
          <button type=\"submit\" name=\"decision\" value=\"approve\">Autorizar</button>\
          <button type=\"submit\" name=\"decision\" value=\"deny\">Cancelar</button></form>",
-        esc(&request.redirect_uri.to_string()),
+        esc(request.redirect_uri.as_ref()),
         csrf = csrf_input(admin, token),
-        client_input = hidden("client_id", &request.client_id.to_string()),
-        redirect_input = hidden("redirect_uri", &request.redirect_uri.to_string()),
+        client_input = hidden("client_id", request.client_id.as_ref()),
+        redirect_input = hidden("redirect_uri", request.redirect_uri.as_ref()),
         type_input = hidden("response_type", &request.response_type),
         challenge_input = hidden("code_challenge", &request.code_challenge),
         requested = esc(&request.requested_scopes.join(" ")),
@@ -428,11 +427,7 @@ fn redirect_back(request: &AuthorizeRequest, params: &[(&str, &str)]) -> Respons
             query.append_pair(key, value);
         }
     }
-    (
-        StatusCode::FOUND,
-        [(header::LOCATION, url.to_string())],
-    )
-        .into_response()
+    (StatusCode::FOUND, [(header::LOCATION, url.to_string())]).into_response()
 }
 
 /// `GET /auth/authorize`: valida o pedido, garante a sessão (login
@@ -623,8 +618,8 @@ pub(crate) async fn authorize_submit(
             let now = trama_storage_sqlite::now_rfc3339();
             match trama_identity::issue_auth_code(
                 &state.store,
-                &request.client_id.to_string(),
-                &request.redirect_uri.to_string(),
+                request.client_id.as_ref(),
+                request.redirect_uri.as_ref(),
                 granted,
                 &request.code_challenge,
                 &now,

@@ -246,7 +246,14 @@ async fn decide(
     let csrf = hidden_value(consent_html, "csrf").expect("csrf no consentimento");
     let mut all: Vec<(&str, &str)> = vec![("csrf", &csrf)];
     all.extend_from_slice(fields);
-    request(addr, "POST", "/auth/authorize", Some(cookie), Some(&form_body(&all))).await
+    request(
+        addr,
+        "POST",
+        "/auth/authorize",
+        Some(cookie),
+        Some(&form_body(&all)),
+    )
+    .await
 }
 
 fn code_from_location(location: &str) -> String {
@@ -273,10 +280,7 @@ async fn sem_sessao_vai_pro_login_e_volta_pro_consentimento() {
     let result = request(addr, "GET", &path, None, None).await;
     assert_eq!(result.status, 303, "{}", result.body);
     let login_url = result.header("location").expect("location").to_string();
-    assert!(
-        login_url.starts_with("/admin/login?next="),
-        "{login_url}"
-    );
+    assert!(login_url.starts_with("/admin/login?next="), "{login_url}");
 
     // Login pela URL indicada: o form carrega o `next`, e o sucesso
     // devolve a operadora exatamente ao pedido de autorização.
@@ -370,7 +374,11 @@ async fn fluxo_completo_consentir_gera_codigo_de_uso_unico() {
     let consent = request(addr, "GET", &path, Some(&cookie), None).await;
     assert_eq!(consent.status, 200, "{}", consent.body);
     // O nome descoberto do cliente aparece na tela.
-    assert!(consent.body.contains("Cliente de Teste"), "{}", consent.body);
+    assert!(
+        consent.body.contains("Cliente de Teste"),
+        "{}",
+        consent.body
+    );
 
     let result = decide(
         addr,
@@ -392,7 +400,10 @@ async fn fluxo_completo_consentir_gera_codigo_de_uso_unico() {
     .await;
     assert_eq!(result.status, 302, "{}", result.body);
     let location = result.header("location").expect("location").to_string();
-    assert!(location.starts_with(&format!("{declared}?code=")), "{location}");
+    assert!(
+        location.starts_with(&format!("{declared}?code=")),
+        "{location}"
+    );
     assert!(location.contains("&state=estado1"), "{location}");
     assert!(
         location.contains("&iss=https%3A%2F%2Flumen.pink"),
@@ -402,28 +413,16 @@ async fn fluxo_completo_consentir_gera_codigo_de_uso_unico() {
 
     // Resgate com o verificador certo: a concessão sai uma vez só.
     let now = trama_storage_sqlite::now_rfc3339();
-    let grant = trama_identity::redeem_auth_code(
-        &store,
-        &code,
-        &client_id,
-        declared,
-        VERIFIER,
-        &now,
-    )
-    .unwrap()
-    .expect("resgate válido");
+    let grant =
+        trama_identity::redeem_auth_code(&store, &code, &client_id, declared, VERIFIER, &now)
+            .unwrap()
+            .expect("resgate válido");
     assert_eq!(grant.client_id, client_id);
     assert_eq!(grant.redirect_uri, declared);
     assert_eq!(grant.scopes, vec!["post:write", "media:upload"]);
-    let again = trama_identity::redeem_auth_code(
-        &store,
-        &code,
-        &client_id,
-        declared,
-        VERIFIER,
-        &now,
-    )
-    .unwrap();
+    let again =
+        trama_identity::redeem_auth_code(&store, &code, &client_id, declared, VERIFIER, &now)
+            .unwrap();
     assert!(again.is_none(), "código reutilizado não pode resgatar");
 }
 
@@ -454,27 +453,15 @@ async fn resgate_com_pkce_errado_queima_e_codigo_expirado_falha() {
     )
     .unwrap();
     assert!(wrong.is_none());
-    let right_after = trama_identity::redeem_auth_code(
-        &store,
-        &code,
-        client_id,
-        redirect_uri,
-        VERIFIER,
-        &now,
-    )
-    .unwrap();
+    let right_after =
+        trama_identity::redeem_auth_code(&store, &code, client_id, redirect_uri, VERIFIER, &now)
+            .unwrap();
     assert!(right_after.is_none(), "tentativa errada queima o código");
 
     // Vínculo errado (outro redirect) também falha.
-    let code2 = trama_identity::issue_auth_code(
-        &store,
-        client_id,
-        redirect_uri,
-        vec![],
-        CHALLENGE,
-        &now,
-    )
-    .unwrap();
+    let code2 =
+        trama_identity::issue_auth_code(&store, client_id, redirect_uri, vec![], CHALLENGE, &now)
+            .unwrap();
     let unbound = trama_identity::redeem_auth_code(
         &store,
         &code2,
@@ -496,15 +483,9 @@ async fn resgate_com_pkce_errado_queima_e_codigo_expirado_falha() {
         "2020-01-01T00:00:00Z",
     )
     .unwrap();
-    let expired = trama_identity::redeem_auth_code(
-        &store,
-        &old,
-        client_id,
-        redirect_uri,
-        VERIFIER,
-        &now,
-    )
-    .unwrap();
+    let expired =
+        trama_identity::redeem_auth_code(&store, &old, client_id, redirect_uri, VERIFIER, &now)
+            .unwrap();
     assert!(expired.is_none());
 }
 
@@ -561,9 +542,21 @@ async fn escopo_concedido_eh_o_consentido_nem_mais_nem_o_pedido() {
     params.insert(4, ("scope", "post:write media:upload create"));
     let consent = request(addr, "GET", &authorize_path(&params), Some(&cookie), None).await;
     assert_eq!(consent.status, 200, "{}", consent.body);
-    assert!(consent.body.contains("value=\"post:write\""), "{}", consent.body);
-    assert!(consent.body.contains("value=\"media:upload\""), "{}", consent.body);
-    assert!(!consent.body.contains("value=\"create\""), "{}", consent.body);
+    assert!(
+        consent.body.contains("value=\"post:write\""),
+        "{}",
+        consent.body
+    );
+    assert!(
+        consent.body.contains("value=\"media:upload\""),
+        "{}",
+        consent.body
+    );
+    assert!(
+        !consent.body.contains("value=\"create\""),
+        "{}",
+        consent.body
+    );
 
     // A operadora marca só post:write; o POST ainda tenta embutir
     // "create" (form adulterado): a concessão é o consentido.
@@ -588,16 +581,10 @@ async fn escopo_concedido_eh_o_consentido_nem_mais_nem_o_pedido() {
     assert_eq!(result.status, 302, "{}", result.body);
     let code = code_from_location(result.header("location").expect("location"));
     let now = trama_storage_sqlite::now_rfc3339();
-    let grant = trama_identity::redeem_auth_code(
-        &store,
-        &code,
-        &client_id,
-        &redirect_uri,
-        VERIFIER,
-        &now,
-    )
-    .unwrap()
-    .expect("resgate válido");
+    let grant =
+        trama_identity::redeem_auth_code(&store, &code, &client_id, &redirect_uri, VERIFIER, &now)
+            .unwrap()
+            .expect("resgate válido");
     assert_eq!(grant.scopes, vec!["post:write"]);
 }
 
@@ -669,16 +656,10 @@ async fn fluxo_de_identidade_sem_escopo_e_response_type_id() {
     assert_eq!(result.status, 302, "{}", result.body);
     let code = code_from_location(result.header("location").expect("location"));
     let now = trama_storage_sqlite::now_rfc3339();
-    let grant = trama_identity::redeem_auth_code(
-        &store,
-        &code,
-        &client_id,
-        &redirect_uri,
-        VERIFIER,
-        &now,
-    )
-    .unwrap()
-    .expect("resgate válido");
+    let grant =
+        trama_identity::redeem_auth_code(&store, &code, &client_id, &redirect_uri, VERIFIER, &now)
+            .unwrap()
+            .expect("resgate válido");
     assert!(grant.scopes.is_empty(), "identidade não concede escopo");
 
     // O apelido legado response_type=id abre a mesma tela.
