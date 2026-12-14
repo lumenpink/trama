@@ -35,6 +35,6 @@ pub use render::{
 };
 
 pub use webmention::{
-    discover_endpoint, is_public_ip, outbound_targets, parse_mention, urls_equivalent,
-    validate_fetch_url, GuardError, MentionData, MAX_REACTION_CONTENT_CHARS,
+    authority_of, discover_endpoint, is_public_ip, outbound_targets, parse_mention,
+    urls_equivalent, validate_fetch_url, GuardError, MentionData, MAX_REACTION_CONTENT_CHARS,
 };
