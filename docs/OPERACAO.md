@@ -96,3 +96,81 @@ quem tem o diretório de segredos é a instância.
 Ver `docs/LAUDO-0.1.0.md`: sem interface de seguir/interagir com
 instâncias remotas (a entrega AP de publicação vai para as
 seguidoras), sem Micropub/Passkeys/PWA, um único actor por instância.
+
+## 7. IndieAuth e tokens
+
+A instância é um servidor IndieAuth completo (plano #28–#31;
+SPEC-012 a SPEC-015): clientes externos se autenticam como a
+operadora sem nunca ver a senha dela.
+
+### Como um cliente se autentica
+
+1. **Descoberta**: a home anuncia `authorization_endpoint`
+   (`/auth/authorize`) e `token_endpoint` (`/auth/token`) no
+   cabeçalho `Link` e nas tags `<link>`; a metadata RFC 8414 está
+   em `GET /.well-known/oauth-authorization-server`.
+2. **Autorização**: o cliente manda a operadora para
+   `/auth/authorize` com `client_id` (a URL do cliente),
+   `redirect_uri`, `state` e desafio PKCE S256 — PKCE é
+   obrigatório. A operadora entra com a senha do painel e consente
+   numa tela que mostra o cliente e os escopos pedidos; o
+   `redirect_uri` precisa estar entre os que a página do próprio
+   cliente declara. O retorno ao cliente leva um código de uso
+   único, válido por 10 minutos.
+3. **Token**: o cliente troca o código em `POST /auth/token`
+   (com o verificador PKCE). Com escopos consentidos, recebe
+   `access_token` Bearer; sem escopo (fluxo de identidade, o do
+   IndieLogin), a resposta é só o `me` — nenhum token nasce.
+4. **Uso e verificação**: o Bearer autentica contra o mesmo cofre
+   dos tokens de API (abaixo). Qualquer servidor de recurso pode
+   conferir um token em `GET /auth/token` com
+   `Authorization: Bearer <token>`: válido devolve `me`,
+   `client_id` e `scope`; inválido ou revogado, `401`.
+
+### Escopos
+
+Os canônicos do ADR-005 — é o máximo que um cliente pode pedir, e
+o consentimento pode conceder menos:
+
+| Escopo | Permite |
+| --- | --- |
+| `post:write` | criar e editar posts |
+| `media:upload` | enviar mídia |
+| `reactions:read` | ler as reações recebidas |
+
+Token válido sem o escopo da operação recebe `403`
+(`insufficient_scope`); token inválido ou revogado, `401`. As duas
+origens — `api` (CLI) e `indieauth` (consentimento) — passam pela
+mesma régua.
+
+### Revogar (inclusive tokens IndieAuth)
+
+Uma via só, a CLI de identidade, sobre o cofre inteiro:
+
+```sh
+trama-identity token-list            # mostra id, nome, escopos e origem
+trama-identity token-revoke <id>     # revoga qualquer token, das duas origens
+```
+
+Na listagem, token IndieAuth aparece com origem `indieauth`, nome
+`indieauth:<client_id>` e o cliente ao lado. Revogado, ele falha na
+verificação e em qualquer operação na hora — não há expiração por
+tempo, a validade de um Bearer se encerra por revogação.
+
+### Estado da superfície de API
+
+Criar posts, enviar mídia e ler reações **ainda são só do painel**
+(`/admin/*`, com sessão): não há rota de API (Micropub) nesta
+versão, então nenhum cliente posta com Bearer por enquanto. A
+régua de autenticação e escopo está pronta e provada
+(SPEC-015) para a primeira rota de API ligar nela — até lá, o
+Bearer serve à verificação por servidores de recurso externos.
+
+### Pendente pós-deploy: a prova viva
+
+Com esta versão no ar em produção, falta a prova externa do
+ticket #31, registrada lá: autenticar em
+https://indielogin.com com o domínio da instância (o fluxo de
+identidade acima) e rodar os Receiver Tests do
+https://webmention.rocks (R1: aceitar webmention válida com 202;
+R2: inválidas com 400), anotando o resultado no ticket.
