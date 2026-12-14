@@ -131,3 +131,4 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   item só na fila, nunca cruzando rede. Polling/backfill fora da fatia.
 - SPEC-011: moderação operável — semânticas de bloquear/silenciar,
   visibilidade `followers`, diário de moderação e seguidora pendente (#13).
+- Moderação operável aprovada no resumo final da fatia.
