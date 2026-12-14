@@ -214,7 +214,18 @@ pub struct ApFollower {
     pub updated_at: String,
 }
 
+/// Origem de um token criado direto pela operadora (CLI): o valor
+/// que a migração 9 dá às linhas que já existiam.
+pub const TOKEN_ORIGIN_API: &str = "api";
+
+/// Origem de um token emitido pelo token endpoint IndieAuth, com
+/// consentimento da operadora (ticket #30, SPEC-014).
+pub const TOKEN_ORIGIN_INDIEAUTH: &str = "indieauth";
+
 /// Token de API: só o hash mora no banco (ADR-005), nunca o token.
+/// Desde o #30 o mesmo cofre guarda os access tokens IndieAuth:
+/// `origin` diz quem emitiu e `client_id` guarda a URL do cliente
+/// (só na origem `indieauth`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApiToken {
     pub id: String,
@@ -224,6 +235,8 @@ pub struct ApiToken {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    pub origin: String,
+    pub client_id: Option<String>,
 }
 
 /// Código de autorização IndieAuth (ticket #29, SPEC-013): só o
@@ -1263,8 +1276,9 @@ impl SqliteStore {
         let conn = self.lock()?;
         conn.execute(
             "INSERT INTO api_tokens
-                 (id, name, token_hash, scopes_json, created_at, last_used_at, revoked_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                 (id, name, token_hash, scopes_json, created_at, last_used_at, revoked_at,
+                  origin, client_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 token.id,
                 token.name,
@@ -1273,6 +1287,8 @@ impl SqliteStore {
                 token.created_at,
                 token.last_used_at,
                 token.revoked_at,
+                token.origin,
+                token.client_id,
             ],
         )
         .map_err(map_err)?;
@@ -1286,7 +1302,8 @@ impl SqliteStore {
         let conn = self.lock()?;
         let token = conn
             .query_row(
-                "SELECT id, name, token_hash, scopes_json, created_at, last_used_at, revoked_at
+                "SELECT id, name, token_hash, scopes_json, created_at, last_used_at, revoked_at,
+                        origin, client_id
                  FROM api_tokens WHERE token_hash = ?1 AND revoked_at IS NULL",
                 params![token_hash],
                 row_to_api_token,
@@ -1322,7 +1339,8 @@ impl SqliteStore {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, token_hash, scopes_json, created_at, last_used_at, revoked_at
+                "SELECT id, name, token_hash, scopes_json, created_at, last_used_at, revoked_at,
+                        origin, client_id
                  FROM api_tokens ORDER BY created_at ASC, id ASC",
             )
             .map_err(map_err)?;
@@ -2136,6 +2154,8 @@ fn row_to_api_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiToken> {
         created_at: row.get(4)?,
         last_used_at: row.get(5)?,
         revoked_at: row.get(6)?,
+        origin: row.get(7)?,
+        client_id: row.get(8)?,
     })
 }
 

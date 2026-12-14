@@ -1,15 +1,19 @@
-//! Descoberta e metadata IndieAuth (ticket #28, SPEC-012) e o
-//! endpoint de autorização (ticket #29, SPEC-013).
+//! Descoberta e metadata IndieAuth (ticket #28, SPEC-012), o
+//! endpoint de autorização (ticket #29, SPEC-013) e o token
+//! endpoint com verificação (ticket #30, SPEC-014).
 //!
 //! A fatia do #28 só anuncia e descreve; a do #29 serve o
 //! authorization endpoint: login reaproveitado do cliente web (#11),
 //! tela de consentimento, PKCE S256 obrigatório, validação do
 //! `redirect_uri` contra o que o cliente declara na própria página
 //! (buscada com o fetch guardado anti-SSRF) e código de autorização
-//! de uso único emitido pela `trama-identity`. A troca do código por
-//! token é do #30. As URLs anunciadas vêm das constantes do adapter
-//! IndieWeb — a mesma fonte das tags `<link>` do HTML — então header,
-//! HTML e metadata nunca divergem.
+//! de uso único emitido pela `trama-identity`. A do #30 serve o
+//! token endpoint: `POST` troca o código (via a primitiva de
+//! resgate do #29) por access token no mesmo cofre dos tokens de
+//! API — ou só pelo `me`, no fluxo de identidade — e `GET` verifica
+//! um Bearer para servidores de recurso. As URLs anunciadas vêm das
+//! constantes do adapter IndieWeb — a mesma fonte das tags `<link>`
+//! do HTML — então header, HTML e metadata nunca divergem.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -642,5 +646,156 @@ pub(crate) async fn authorize_submit(
             StatusCode::BAD_REQUEST,
             "decisão desconhecida: use Autorizar ou Cancelar",
         ),
+    }
+}
+
+// ---- Token endpoint (ticket #30, SPEC-014) --------------------------------
+
+/// O `me` da operadora: a página canônica do perfil — a base da
+/// instância com barra final (a home, onde mora o h-card).
+fn profile_url(profile: &OperatorProfile) -> String {
+    format!("{}/", base(profile))
+}
+
+/// Erro no formato do OAuth (RFC 6749 §5.2): HTTP 400, JSON só com
+/// o campo `error`, `Cache-Control: no-store` — e nenhum detalhe
+/// interno no corpo, nunca.
+fn oauth_error(error: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "error": error })),
+    )
+        .into_response()
+}
+
+/// Falha nossa (banco, emissão) no token endpoint: 500 com o erro
+/// genérico do RFC, igualmente sem detalhe.
+fn oauth_server_error() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "error": "server_error" })),
+    )
+        .into_response()
+}
+
+/// `POST /auth/token`: a troca do código de autorização por access
+/// token. A conferência pesada é da primitiva do #29
+/// (`redeem_auth_code`: consome na primeira tentativa, confere
+/// expiração, vínculo e PKCE) — desencontro é `invalid_grant`, um
+/// erro só, sem dizer qual perna falhou. Com escopos concedidos,
+/// emite o access token no mesmo cofre dos tokens de API; sem
+/// escopo (fluxo de identidade), responde só o `me` e nenhum token
+/// nasce.
+pub(crate) async fn token_exchange(
+    State(state): State<Arc<AppState>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(profile) = operator_profile(&state.store) else {
+        return unavailable();
+    };
+    let pairs = parse_form(&String::from_utf8_lossy(&body));
+    // `grant_type` diferente de authorization_code é recusa nomeada;
+    // ausente passa como authorization_code (clientes IndieAuth
+    // antigos omitem o campo; código, vínculo e PKCE continuam
+    // obrigatórios).
+    if let Some(grant_type) = form_one(&pairs, "grant_type") {
+        if grant_type != "authorization_code" {
+            return oauth_error("unsupported_grant_type");
+        }
+    }
+    let required = |name: &str| form_one(&pairs, name).filter(|value| !value.trim().is_empty());
+    let (Some(code), Some(client_id), Some(redirect_uri), Some(code_verifier)) = (
+        required("code"),
+        required("client_id"),
+        required("redirect_uri"),
+        required("code_verifier"),
+    ) else {
+        return oauth_error("invalid_request");
+    };
+    let now = trama_storage_sqlite::now_rfc3339();
+    let grant = match trama_identity::redeem_auth_code(
+        &state.store,
+        &code,
+        &client_id,
+        &redirect_uri,
+        &code_verifier,
+        &now,
+    ) {
+        Ok(Some(grant)) => grant,
+        Ok(None) => return oauth_error("invalid_grant"),
+        Err(_) => return oauth_server_error(),
+    };
+    let me = profile_url(&profile);
+    if grant.scopes.is_empty() {
+        return (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "me": me })),
+        )
+            .into_response();
+    }
+    match trama_identity::create_indieauth_token(
+        &state.store,
+        &grant.client_id,
+        grant.scopes.clone(),
+        &now,
+    ) {
+        Ok(created) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({
+                "me": me,
+                "access_token": created.token,
+                "token_type": "Bearer",
+                "scope": grant.scopes.join(" "),
+            })),
+        )
+            .into_response(),
+        Err(_) => oauth_server_error(),
+    }
+}
+
+/// `GET /auth/token`: verificação de Bearer para servidores de
+/// recurso, o padrão da IndieAuth. Token válido devolve `me`,
+/// `client_id` (a URL do cliente; `null` para token de API) e
+/// `scope`. Ausente, malformado, desconhecido ou revogado: 401, um
+/// caso só. A conferência é a mesma dos tokens de API e carimba o
+/// uso — os dois tipos de token passam pela mesma régua.
+pub(crate) async fn token_verify(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(profile) = operator_profile(&state.store) else {
+        return unavailable();
+    };
+    let invalid = || {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "invalid_token" })),
+        )
+            .into_response()
+    };
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            let (scheme, token) = value.split_once(' ')?;
+            scheme
+                .eq_ignore_ascii_case("Bearer")
+                .then(|| token.trim().to_string())
+        })
+        .filter(|token| !token.is_empty());
+    let Some(token) = bearer else {
+        return invalid();
+    };
+    let now = trama_storage_sqlite::now_rfc3339();
+    match trama_identity::authenticate_api_token(&state.store, &token, &now) {
+        Ok(Some(info)) => Json(serde_json::json!({
+            "me": profile_url(&profile),
+            "client_id": info.client_id,
+            "scope": info.scopes.join(" "),
+        }))
+        .into_response(),
+        _ => invalid(),
     }
 }

@@ -269,10 +269,7 @@ async fn consent_code(
 }
 
 /// POST no token endpoint com os campos dados.
-async fn exchange(
-    addr: std::net::SocketAddr,
-    fields: &[(&str, &str)],
-) -> HttpResult {
+async fn exchange(addr: std::net::SocketAddr, fields: &[(&str, &str)]) -> HttpResult {
     request(addr, "POST", "/auth/token", &[], Some(&form_body(fields))).await
 }
 
@@ -553,7 +550,12 @@ async fn sem_perfil_token_endpoint_e_503() {
     });
     let result = exchange(
         addr,
-        &exchange_fields("qualquer", "https://cliente.exemplo/", "https://cliente.exemplo/cb", VERIFIER),
+        &exchange_fields(
+            "qualquer",
+            "https://cliente.exemplo/",
+            "https://cliente.exemplo/cb",
+            VERIFIER,
+        ),
     )
     .await;
     assert_eq!(result.status, 503, "{}", result.body);

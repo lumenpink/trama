@@ -109,9 +109,10 @@ fn run() -> Result<(), String> {
         "token-list" => {
             for token in list_api_tokens(&store).map_err(|err| err.to_string())? {
                 println!(
-                    "{}  {}  escopos={}  criado={}  {}",
+                    "{}  {}  origem={}  escopos={}  criado={}  {}",
                     token.id,
                     token.name,
+                    token.origin,
                     token.scopes.join(","),
                     token.created_at,
                     if token.revoked_at.is_some() {
