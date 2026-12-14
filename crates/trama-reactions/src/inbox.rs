@@ -4,8 +4,8 @@
 //! Lista ordenada em ordem de conversa, contadores por tipo e por
 //! protocolo, filtro por protocolo, e o estado de moderação que o
 //! storage já conhece — o tombstone — visível quando quem consulta
-//! pede. Moderação completa (ocultar, aprovar, fila de revisão) é o
-//! ticket #13; aqui nada do que está gravado fica escondido.
+//! pede. Desde o #13 (SPEC-011), domínio **silenciado** também se
+//! aplica aqui: reação viva dele some da caixa sem ter sido apagada.
 
 use trama_core::{CoreError, Protocol, ReactionType, UniversalReaction};
 use trama_storage_sqlite::SqliteStore;
@@ -58,6 +58,21 @@ const PROTOCOL_ORDER: [Protocol; 7] = [
     Protocol::Local,
 ];
 
+/// O ator da reação mora em domínio silenciado? A identidade do ator
+/// é o `native_id`; sem ele, a URL de perfil. Erro de leitura do
+/// storage não silencia ninguém (falha aberta para a visão: esconder
+/// conteúdo por erro de banco seria moderação fantasma).
+fn is_silenced(store: &SqliteStore, reaction: &UniversalReaction) -> bool {
+    let identifiers = [
+        reaction.actor.native_id.as_deref(),
+        reaction.actor.profile_url.as_deref(),
+    ];
+    identifiers
+        .into_iter()
+        .flatten()
+        .any(|id| store.is_actor_domain_silenced(id).unwrap_or(false))
+}
+
 /// Consulta a caixa unificada de uma entrada.
 pub fn unified_inbox(
     store: &SqliteStore,
@@ -74,6 +89,15 @@ pub fn unified_inbox(
     let mut total_live = 0;
     for record in records {
         let tombstoned = record.is_tombstoned();
+        // Silenciar domínio (SPEC-011, #13): reação **viva** de ator
+        // de domínio silenciado some da caixa — lista e contadores —
+        // sem ter sido apagada: o registro continua no storage e volta
+        // quando o silêncio sai. Tombstone não é escondido por
+        // silêncio: ele é estado de moderação, e quem pediu
+        // `include_tombstoned` pediu para ver o que a moderação fez.
+        if !tombstoned && is_silenced(store, &record.reaction) {
+            continue;
+        }
         if !tombstoned {
             total_live += 1;
             if let Some(slot) = counts_by_type

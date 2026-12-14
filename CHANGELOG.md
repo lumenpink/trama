@@ -8,6 +8,16 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Moderação operável (#13, SPEC-011; PR empilhado sobre o #24):
+  página `/admin/moderation` com bloquear/desbloquear ator e domínio
+  (bloqueio tombstoneia retroativamente as reações do alvo, encerra
+  seguidora de ator e cancela as entregas pendentes do domínio),
+  silenciar domínio (some da caixa unificada sem rejeitar, apagar ou
+  tocar em entrega; reversível), remover reação com motivo, aprovar e
+  rejeitar seguidora pendente com `Accept`/`Reject` enfileirados sobre
+  o `Follow` original guardado, e diário de moderação consultável.
+  Visibilidade `followers` nova no modelo: federa só para seguidoras
+  e não aparece no site. Migrações 6 e 7 no storage.
 - Mídia local (#12, SPEC-010; PR empilhado sobre o #23): crate
   `trama-media` com nome de arquivo por SHA-256 do conteúdo gravado
   (dedup natural), tipo detectado da assinatura (JPEG/PNG/WebP/GIF,

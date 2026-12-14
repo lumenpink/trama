@@ -108,6 +108,27 @@ impl RemoteActorDoc {
     }
 }
 
+/// Atividade `Reject` de um `Follow` pendente recusado pela operadora
+/// (SPEC-011): a mesma forma do `Accept` — objeto é o `Follow` como
+/// recebido, id determinístico derivado dele, em namespace próprio
+/// para um `Reject` nunca colidir com o `Accept` do mesmo `Follow`.
+pub fn reject_activity(profile: &ApProfile, follow_activity: &Value) -> Option<Value> {
+    let follow_id = text(follow_activity, "id")?;
+    let digest = Sha256::digest(follow_id.as_bytes());
+    let short: String = digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(json!({
+        "@context": context(),
+        "id": format!("{}/ap/rejects/{short}", profile.base()),
+        "type": "Reject",
+        "actor": profile.actor_uri(),
+        "object": follow_activity,
+    }))
+}
+
 /// O `href` do link `rel="self"` ActivityPub de uma resposta WebFinger.
 pub fn webfinger_self_href(document: &Value) -> Option<String> {
     let links = document.get("links")?.as_array()?;
@@ -241,5 +262,32 @@ mod tests {
         // Determinístico: mesmo Follow, mesmo Accept.
         assert_eq!(accept, accept_activity(&profile, &follow).unwrap());
         assert!(accept_activity(&profile, &json!({"type": "Follow"})).is_none());
+    }
+
+    #[test]
+    fn reject_embute_o_follow_e_nao_colide_com_o_accept() {
+        let profile = ApProfile {
+            base_url: "https://lumen.pink".to_string(),
+            ..Default::default()
+        };
+        let follow = json!({
+            "id": "https://mastodon.exemplo/activities/123",
+            "type": "Follow",
+            "actor": "https://mastodon.exemplo/users/maria",
+            "object": "https://lumen.pink/ap/actor"
+        });
+        let reject = reject_activity(&profile, &follow).unwrap();
+        assert_eq!(reject["type"], "Reject");
+        assert_eq!(reject["object"], follow);
+        assert!(reject["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://lumen.pink/ap/rejects/"));
+        // Mesmo Follow: ids de Accept e Reject nunca colidem.
+        assert_ne!(
+            reject["id"],
+            accept_activity(&profile, &follow).unwrap()["id"]
+        );
+        assert_eq!(reject, reject_activity(&profile, &follow).unwrap());
     }
 }

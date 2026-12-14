@@ -236,6 +236,16 @@ fn visibilidade_decide_enderecamento_e_federacao() {
     // Traduz para entrega, mas não é servível sem autenticação.
     assert!(!is_publicly_fetchable(&federated));
 
+    // Followers (#13, SPEC-011): federa endereçado só à coleção de
+    // seguidoras e não é servível sem autenticação, como federated_only.
+    let followers_only = entry(EntryType::Note, Visibility::Followers);
+    let object = entry_object(&profile, &followers_only, &JoajuRenderer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(object["to"][0], "https://lumen.pink/ap/followers");
+    assert_eq!(object["cc"].as_array().unwrap().len(), 0);
+    assert!(!is_publicly_fetchable(&followers_only));
+
     let private = entry(EntryType::Note, Visibility::Private);
     assert!(entry_object(&profile, &private, &JoajuRenderer)
         .unwrap()

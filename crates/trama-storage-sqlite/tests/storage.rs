@@ -488,14 +488,190 @@ fn banco_em_arquivo_persiste_e_migra_uma_vez() {
 
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 5);
+        assert_eq!(store.schema_version().unwrap(), 7);
         store.save_entry(&entrada("e1", "nota")).unwrap();
     }
     {
         // Reabrir não reaplica migração nem perde dado.
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 5);
+        assert_eq!(store.schema_version().unwrap(), 7);
         assert!(store.entry_by_id("e1").unwrap().is_some());
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Moderação (ticket #13, SPEC-011) -------------------------------------
+
+const AGORA: &str = "2026-12-13T13:00:00Z";
+
+#[test]
+fn diario_de_moderacao_registra_e_lista_mais_novo_primeiro() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store
+        .record_moderation_action(
+            "block_domain",
+            "domain",
+            "spam.exemplo",
+            Some("rede de spam"),
+            AGORA,
+        )
+        .unwrap();
+    store
+        .record_moderation_action(
+            "remove_reaction",
+            "reaction",
+            "https://x.exemplo/1",
+            None,
+            AGORA,
+        )
+        .unwrap();
+    let log = store.moderation_log_recent(10).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].action, "remove_reaction");
+    assert_eq!(log[1].action, "block_domain");
+    assert_eq!(log[1].reason.as_deref(), Some("rede de spam"));
+    assert_eq!(log[1].target_kind, "domain");
+}
+
+#[test]
+fn silenciar_dominio_e_reversivel_e_nao_e_blocklist() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    assert!(!store.is_domain_silenced("barulhento.exemplo").unwrap());
+    store
+        .silence_domain("Barulhento.Exemplo.", Some("muito ruído"), AGORA)
+        .unwrap();
+    assert!(store.is_domain_silenced("barulhento.exemplo").unwrap());
+    assert!(store
+        .is_actor_domain_silenced("https://barulhento.exemplo/users/eva")
+        .unwrap());
+    // Silenciar não bloqueia: são tabelas e semânticas distintas.
+    assert!(!store
+        .is_blocked("https://barulhento.exemplo/users/eva")
+        .unwrap());
+    let listed = store.silenced_domains().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].domain, "barulhento.exemplo");
+    assert!(store.unsilence_domain("barulhento.exemplo").unwrap());
+    assert!(!store.is_domain_silenced("barulhento.exemplo").unwrap());
+    assert!(!store.unsilence_domain("barulhento.exemplo").unwrap());
+}
+
+#[test]
+fn varredura_de_bloqueio_tombstoneia_por_ator_e_por_dominio() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "nota")).unwrap();
+    store
+        .upsert_reaction(&reacao("r1", "e1", "https://mastodon.exemplo/statuses/1"))
+        .unwrap();
+    let mut outra = reacao("r2", "e1", "https://mastodon.exemplo/statuses/2");
+    outra.actor.native_id = Some("https://outra.exemplo/users/joao".to_string());
+    store.upsert_reaction(&outra).unwrap();
+
+    // Por ator: só a reação da Maria cai.
+    assert_eq!(
+        store
+            .tombstone_reactions_by_actor("https://mastodon.exemplo/users/maria", AGORA)
+            .unwrap(),
+        1
+    );
+    let records = store.reaction_records_for_entry("e1", None, true).unwrap();
+    assert!(records
+        .iter()
+        .find(|r| r.reaction.id == "r1")
+        .unwrap()
+        .is_tombstoned());
+    assert!(!records
+        .iter()
+        .find(|r| r.reaction.id == "r2")
+        .unwrap()
+        .is_tombstoned());
+
+    // Por domínio: a do João cai pelo host do native_id.
+    assert_eq!(
+        store
+            .tombstone_reactions_by_domain("outra.exemplo", AGORA)
+            .unwrap(),
+        1
+    );
+    assert!(store
+        .reaction_records_for_entry("e1", None, false)
+        .unwrap()
+        .is_empty());
+    // Varredura repetida não conta o que já caiu.
+    assert_eq!(
+        store
+            .tombstone_reactions_by_domain("outra.exemplo", AGORA)
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn bloquear_dominio_cancela_entregas_pendentes_dele() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "nota")).unwrap();
+    store
+        .enqueue(&item_fila(
+            "q1",
+            "ap:https://spam.exemplo/inbox#https://lumen.pink/ap/activities/1",
+        ))
+        .unwrap();
+    store
+        .enqueue(&item_fila(
+            "q2",
+            "ap:https://boa.exemplo/inbox#https://lumen.pink/ap/activities/1",
+        ))
+        .unwrap();
+    store
+        .enqueue(&item_fila("q3", "webmention-out:https://spam.exemplo/post"))
+        .unwrap();
+
+    let cancelled = store
+        .cancel_queue_items_for_domain("spam.exemplo", "domínio bloqueado", AGORA)
+        .unwrap();
+    assert_eq!(cancelled, 2);
+    let q1 = store.queue_item("q1").unwrap().unwrap();
+    assert_eq!(q1.status, QueueStatus::Dead);
+    assert_eq!(q1.last_error.as_deref(), Some("domínio bloqueado"));
+    assert_eq!(
+        store.queue_item("q2").unwrap().unwrap().status,
+        QueueStatus::Pending
+    );
+    assert_eq!(
+        store.queue_item("q3").unwrap().unwrap().status,
+        QueueStatus::Dead
+    );
+}
+
+#[test]
+fn follow_pendente_guarda_a_atividade_original() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    let follow = r#"{"id":"https://x.exemplo/follows/1","type":"Follow"}"#;
+    store
+        .save_pending_follow("https://x.exemplo/users/eva", follow, AGORA)
+        .unwrap();
+    assert_eq!(
+        store
+            .pending_follow("https://x.exemplo/users/eva")
+            .unwrap()
+            .as_deref(),
+        Some(follow)
+    );
+    assert!(store
+        .clear_pending_follow("https://x.exemplo/users/eva")
+        .unwrap());
+    assert!(store
+        .pending_follow("https://x.exemplo/users/eva")
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn visibilidade_followers_sobrevive_ao_round_trip() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    let mut entry = entrada("e1", "so-seguidoras");
+    entry.visibility = Visibility::Followers;
+    store.save_entry(&entry).unwrap();
+    let back = store.entry_by_id("e1").unwrap().unwrap();
+    assert_eq!(back.visibility, Visibility::Followers);
 }

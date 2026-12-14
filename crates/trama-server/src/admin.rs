@@ -103,7 +103,7 @@ fn urlencode(value: &str) -> String {
 }
 
 /// Escape mínimo para texto da operadora e de terceiros em HTML.
-fn esc(text: &str) -> String {
+pub(crate) fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -120,7 +120,7 @@ fn esc(text: &str) -> String {
 
 /// Moldura de página do painel: legível, sem animação, foco visível
 /// pelo padrão do navegador, fonte do sistema.
-fn page(title: &str, inner: &str) -> Html<String> {
+pub(crate) fn page(title: &str, inner: &str) -> Html<String> {
     Html(format!(
         "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
@@ -140,9 +140,10 @@ fn page(title: &str, inner: &str) -> Html<String> {
     ))
 }
 
-fn nav() -> &'static str {
+pub(crate) fn nav() -> &'static str {
     "<nav><a href=\"/admin\">Painel</a><a href=\"/admin/compose\">Compor</a>\
-     <a href=\"/admin/inbox\">Caixa de reações</a><a href=\"/admin/health\">Saúde da federação</a>\
+     <a href=\"/admin/inbox\">Caixa de reações</a><a href=\"/admin/moderation\">Moderação</a>\
+     <a href=\"/admin/health\">Saúde da federação</a>\
      <a href=\"/\">Site público</a></nav>"
 }
 
@@ -171,7 +172,10 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 
 /// Sessão válida devolve (estado admin, token). Sem admin configurado é
 /// 503; sem sessão válida, redirect para o login.
-fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(AdminState, String), Response> {
+pub(crate) fn require_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(AdminState, String), Response> {
     let Some(admin) = &state.admin else {
         return Err(unavailable());
     };
@@ -184,7 +188,7 @@ fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(AdminState, St
     Ok((admin.clone(), token))
 }
 
-fn check_csrf(admin: &AdminState, token: &str, form_csrf: &str) -> Result<(), Response> {
+pub(crate) fn check_csrf(admin: &AdminState, token: &str, form_csrf: &str) -> Result<(), Response> {
     if admin.session.verify_csrf(token, form_csrf) {
         Ok(())
     } else {
@@ -199,7 +203,7 @@ fn check_csrf(admin: &AdminState, token: &str, form_csrf: &str) -> Result<(), Re
     }
 }
 
-fn csrf_input(admin: &AdminState, token: &str) -> String {
+pub(crate) fn csrf_input(admin: &AdminState, token: &str) -> String {
     format!(
         "<input type=\"hidden\" name=\"csrf\" value=\"{}\">",
         admin.session.csrf_token(token)
@@ -349,7 +353,10 @@ fn is_draft(entry: &UniversalEntry) -> bool {
 fn is_live(entry: &UniversalEntry) -> bool {
     matches!(
         entry.visibility,
-        Visibility::Public | Visibility::Unlisted | Visibility::FederatedOnly
+        Visibility::Public
+            | Visibility::Unlisted
+            | Visibility::FederatedOnly
+            | Visibility::Followers
     )
 }
 
@@ -427,14 +434,31 @@ fn entry_type_options(selected: &str) -> String {
 }
 
 fn visibility_options(selected: &str) -> String {
-    ["public", "unlisted", "federated_only", "private"]
-        .iter()
-        .map(|kind| {
-            let mark = if *kind == selected { " selected" } else { "" };
-            format!("<option value=\"{kind}\"{mark}>{kind}</option>")
-        })
-        .collect()
+    [
+        "public",
+        "unlisted",
+        "followers",
+        "federated_only",
+        "private",
+    ]
+    .iter()
+    .map(|kind| {
+        let mark = if *kind == selected { " selected" } else { "" };
+        format!("<option value=\"{kind}\"{mark}>{kind}</option>")
+    })
+    .collect()
 }
+
+/// O que cada visibilidade significa, em texto simples, na tela de
+/// edição (SPEC-011): a operadora escolhe sabendo a consequência,
+/// não decorando o nome.
+const VISIBILITY_GUIDE: &str = "<ul>\
+<li><strong>public</strong>: aparece no site, nos feeds e federa para todas.</li>\
+<li><strong>unlisted</strong>: tem página e link direto, federa, mas fica fora do stream e dos feeds.</li>\
+<li><strong>followers</strong>: não aparece no site; federa só para as suas seguidoras.</li>\
+<li><strong>federated_only</strong>: não aparece no site; federa para as redes, sem página pública.</li>\
+<li><strong>private</strong>: só sua — não aparece no site e não federa. Rascunho é isto.</li>\
+</ul>";
 
 fn entry_form(
     admin: &AdminState,
@@ -505,6 +529,7 @@ fn entry_form(
          <input id=\"photo_alt\" name=\"photo_alt\" value=\"{photo_alt}\">\
          <label for=\"visibility\">Visibilidade</label>\
          <select id=\"visibility\" name=\"visibility\">{visibility_options}</select>\
+         {visibility_guide}\
          <label><input type=\"checkbox\" name=\"draft\" value=\"1\"{draft_checked} style=\"width:auto\"> \
          Salvar como rascunho</label>\
          <button type=\"submit\">Salvar</button></form>{upload_block}{delete_block}",
@@ -520,6 +545,7 @@ fn entry_form(
         photo_url = esc(&values.photo_url),
         photo_alt = esc(&values.photo_alt),
         visibility_options = visibility_options(&values.visibility),
+        visibility_guide = VISIBILITY_GUIDE,
         upload_block = upload_block,
     );
     page("Compor", &body).into_response()
@@ -662,6 +688,7 @@ fn apply_form(entry: &mut UniversalEntry, form: &EntryForm) -> Result<(), String
         entry.visibility = match form.visibility.as_str() {
             "unlisted" => Visibility::Unlisted,
             "federated_only" => Visibility::FederatedOnly,
+            "followers" => Visibility::Followers,
             "private" => Visibility::Private,
             _ => Visibility::Public,
         };
@@ -1138,6 +1165,8 @@ fn reaction_item(
              <textarea id=\"body-{}\" name=\"body\" rows=\"3\" required></textarea>\
              <button type=\"submit\">Responder</button></form>\
              <form method=\"post\" action=\"/admin/reactions/{}/delete\">{}\
+             <label for=\"reason-{}\">Motivo da remoção (opcional, vai para o diário de moderação)</label>\
+             <input id=\"reason-{}\" name=\"reason\">\
              <button type=\"submit\">Apagar reação (tombstone)</button></form>",
             esc(&reaction.id),
             csrf_input(admin, token),
@@ -1146,6 +1175,8 @@ fn reaction_item(
             esc(&reaction.id),
             esc(&reaction.id),
             csrf_input(admin, token),
+            esc(&reaction.id),
+            esc(&reaction.id),
         )
     };
     format!(
@@ -1177,7 +1208,23 @@ pub async fn inbox_general(
     let records = state
         .store
         .recent_reaction_records(100, protocol, true)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        // Silenciar (SPEC-011): reação viva de domínio silenciado
+        // some também desta visão geral — a caixa unificada por
+        // entrada já filtra na consulta (#10); aqui o filtro é na
+        // leitura, pelo mesmo motivo e sem apagar nada.
+        .filter(|record| {
+            record.is_tombstoned()
+                || ![
+                    record.reaction.actor.native_id.as_deref(),
+                    record.reaction.actor.profile_url.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|id| state.store.is_actor_domain_silenced(id).unwrap_or(false))
+        })
+        .collect::<Vec<_>>();
     let live = records.iter().filter(|r| !r.is_tombstoned()).count();
     let mut items = String::new();
     for record in &records {
@@ -1386,11 +1433,18 @@ pub async fn reaction_reply(
     Redirect::to(&format!("/admin/inbox/{}", reaction.entry_id)).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ReactionDeleteForm {
+    csrf: String,
+    #[serde(default)]
+    reason: String,
+}
+
 pub async fn reaction_delete(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(reaction_id): Path<String>,
-    Form(form): Form<CsrfForm>,
+    Form(form): Form<ReactionDeleteForm>,
 ) -> Response {
     let (admin, token) = match require_auth(&state, &headers) {
         Ok(pair) => pair,
@@ -1407,11 +1461,27 @@ pub async fn reaction_delete(
     let Some(record) = record else {
         return crate::not_found().await;
     };
-    let _ = state.store.delete_reaction_at(
-        record.reaction.protocol,
-        &record.reaction.external_id,
-        &now(),
-    );
+    let now = now();
+    let removed = state
+        .store
+        .delete_reaction_at(record.reaction.protocol, &record.reaction.external_id, &now)
+        .unwrap_or(false);
+    if removed {
+        // Remoção pela operadora vai para o diário de moderação
+        // (#13, SPEC-011), com o motivo que ela escreveu.
+        let reason = form.reason.trim();
+        let _ = state.store.record_moderation_action(
+            "remove_reaction",
+            "reaction",
+            &record.reaction.external_id,
+            if reason.is_empty() {
+                None
+            } else {
+                Some(reason)
+            },
+            &now,
+        );
+    }
     Redirect::to(&format!("/admin/inbox/{}", record.reaction.entry_id)).into_response()
 }
 

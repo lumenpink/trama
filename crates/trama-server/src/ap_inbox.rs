@@ -404,6 +404,7 @@ fn dispatch(
             store
                 .remove_follower(&doc.id)
                 .map_err(|error| error.to_string())?;
+            let _ = store.clear_pending_follow(&doc.id);
             Ok(())
         }
         // Accept/Reject de Follow nosso (ainda não seguimos ninguém),
@@ -457,7 +458,16 @@ fn follow(
             updated_at: now.to_string(),
         })
         .map_err(|error| error.to_string())?;
+    if state == "pending" {
+        // Aprovação manual (SPEC-011): guarda o Follow na íntegra
+        // para a cliente aprovar/rejeitar depois com Accept/Reject
+        // que embutem a atividade original.
+        store
+            .save_pending_follow(&doc.id, &activity.to_string(), now)
+            .map_err(|error| error.to_string())?;
+    }
     if state == "accepted" {
+        let _ = store.clear_pending_follow(&doc.id);
         if let Some(accept) = accept_activity(profile, activity) {
             enqueue_accept(store, &doc.inbox, &accept, now)?;
         }
@@ -482,6 +492,7 @@ fn undo(
                     store
                         .remove_follower(&doc.id)
                         .map_err(|error| error.to_string())?;
+                    let _ = store.clear_pending_follow(&doc.id);
                 }
                 "Like" | "Announce" => {
                     if let Some(inner_id) = text(object, "id") {
@@ -648,6 +659,7 @@ fn delete(
         store
             .remove_follower(&doc.id)
             .map_err(|error| error.to_string())?;
+        let _ = store.clear_pending_follow(&doc.id);
         return Ok(());
     }
     ReactionIngestor::new(store)
