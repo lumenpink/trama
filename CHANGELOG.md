@@ -145,3 +145,4 @@ procedimento registrado no laudo. Guia de operação em
   item só na fila, nunca cruzando rede. Polling/backfill fora da fatia.
 - SPEC-011: moderação operável — semânticas de bloquear/silenciar,
   visibilidade `followers`, diário de moderação e seguidora pendente (#13).
+- Release 0.1.0 aprovada no resumo final da fatia.
