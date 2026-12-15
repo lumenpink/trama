@@ -41,6 +41,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   verificação para servidores de recurso: Bearer válido devolve
   `me`, `client_id` e `scope` (token de API verifica igual, com
   `client_id` nulo); inválido ou revogado é 401.
+- Token endpoint IndieAuth aprovado com a pilha IndieAuth
+  em 2026-12-15.
 
 ## [0.1.0] — 2026-12-13
 
