@@ -2606,7 +2606,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trama-adapter-activitypub"
-version = "0.1.0"
+version = "0.2.0-dev.25+20261215.1b32c81"
 dependencies = [
  "base64 0.22.1",
  "rand 0.8.8",
@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "trama-adapter-indieweb"
-version = "0.1.0"
+version = "0.2.0-dev.25+20261215.1b32c81"
 dependencies = [
  "ammonia",
  "joaju",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "trama-core"
-version = "0.1.0"
+version = "0.2.0-dev.25+20261215.1b32c81"
 dependencies = [
  "serde",
  "serde_json",
@@ -2641,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "trama-identity"
-version = "0.1.0"
+version = "0.2.0-dev.25+20261215.1b32c81"
 dependencies = [
  "argon2",
  "hmac",
@@ -2656,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "trama-media"
-version = "0.1.0"
+version = "0.2.0-dev.25+20261215.1b32c81"
 dependencies = [
  "image",
  "kamadak-exif",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "trama-reactions"
-version = "0.1.0"
+version = "0.2.0-dev.25+20261215.1b32c81"
 dependencies = [
  "rand 0.8.8",
  "serde_json",
@@ -2680,7 +2680,7 @@ dependencies = [
 
 [[package]]
 name = "trama-server"
-version = "0.1.0"
+version = "0.2.0-dev.25+20261215.1b32c81"
 dependencies = [
  "axum",
  "image",
@@ -2703,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "trama-storage-sqlite"
-version = "0.1.0"
+version = "0.2.0-dev.25+20261215.1b32c81"
 dependencies = [
  "rusqlite",
  "serde",

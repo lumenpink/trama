@@ -35,12 +35,17 @@
 //! Micropub (ticket #40, SPEC-016): a primeira rota de API com
 //! operação — `POST /micropub` cria note e article (form-encoded e
 //! JSON) atrás da régua com escopo `post:write`, e `GET
-//! /micropub?q=config` responde a configuração (sem
-//! `media-endpoint`, que é do #41). A home anuncia
+//! /micropub?q=config` responde a configuração. A home anuncia
 //! `rel="micropub"` no `Link` header e na tag `<link>`. A criação
 //! é do miolo compartilhado `compose::create_entry` — o mesmo do
 //! compositor do painel, extraído neste ticket: uma porta só muda
 //! a tradução do pedido e da resposta, nunca o caminho de criação.
+//! Endpoint de mídia (ticket #41, SPEC-017): `POST
+//! /micropub/media` recebe o arquivo atrás da régua com escopo
+//! `media:upload`, pelo mesmo pipeline da `trama-media` do painel,
+//! e o `q=config` anuncia o `media-endpoint` quando a instância
+//! tem mídia configurada; `photo` na criação faz a entrada `photo`,
+//! com o alt que o validador do core exige.
 //!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
@@ -82,7 +87,7 @@ pub use api_auth::{
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Form, Path, State};
+use axum::extract::{DefaultBodyLimit, Form, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
@@ -271,6 +276,17 @@ fn router_full(
         .route(
             trama_adapter_indieweb::MICROPUB_ENDPOINT_PATH,
             get(micropub::micropub_query).post(micropub::micropub_create),
+        )
+        .route(
+            trama_adapter_indieweb::MICROPUB_MEDIA_ENDPOINT_PATH,
+            // O teto de corpo da rota é o maior teto do pipeline
+            // (vídeo) mais a folga do enquadramento multipart:
+            // quem recusa por tipo e tamanho, com erro nomeado,
+            // é a `trama-media` — um teto HTTP menor cortaria
+            // arquivo legal com erro opaco (SPEC-017).
+            post(micropub::micropub_media_upload).layer(DefaultBodyLimit::max(
+                trama_media::MAX_VIDEO_BYTES + 1024 * 1024,
+            )),
         )
         .route("/.well-known/webfinger", get(activitypub::webfinger))
         .route(

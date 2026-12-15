@@ -7,22 +7,33 @@
 //! Micropub traduz o pedido para o `EntryDraft` e a resposta para
 //! o formato da spec; o miolo não sabe que ele existe.
 //!
-//! Consultas nesta fatia: só `q=config`, sem `media-endpoint`
-//! (ele é do #41). Update/delete e `q=source` são do #42; criar
-//! interações (reply/like/repost/bookmark), do #43 — o que não é
-//! desta fatia é recusado com erro nomeado, nunca fingido.
+//! Endpoint de mídia e foto (ticket #41, SPEC-017): `POST
+//! /micropub/media` recebe o arquivo no campo `file`, atrás da
+//! régua com escopo `media:upload`, e grava pelo MESMO pipeline
+//! da `trama-media` do upload do painel — devolve `201` com a URL
+//! pública da mídia, que a criação referencia no `photo`. Foto
+//! no pedido (form ou JSON) faz a entrada ser `photo`, com o alt
+//! por imagem que o validador do core exige. E o `q=config` só
+//! anuncia o `media-endpoint` quando a instância tem mídia
+//! configurada: anunciar endpoint que responde 503 mentiria.
+//!
+//! Consultas nesta fatia: só `q=config`. Update/delete e
+//! `q=source` são do #42; criar interações (reply/like/repost/
+//! bookmark), do #43 — o que não é desta fatia é recusado com
+//! erro nomeado, nunca fingido.
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Multipart, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
-use trama_core::{EntryType, Visibility};
+use trama_core::{EntryType, MediaAttachment, MediaKind, Visibility};
+use trama_media::MediaError;
 
-use crate::api_auth::{authenticate_bearer, authorize_api, SCOPE_POST_WRITE};
-use crate::compose::{create_entry, CreateEntryError, EntryDraft};
+use crate::api_auth::{authenticate_bearer, authorize_api, SCOPE_MEDIA_UPLOAD, SCOPE_POST_WRITE};
+use crate::compose::{create_entry, mime_guess, CreateEntryError, EntryDraft};
 use crate::AppState;
 
 /// Erro no formato Micropub/OAuth: `error` nomeado e
@@ -58,9 +69,44 @@ fn parse_visibility(value: &str) -> Result<Visibility, String> {
     }
 }
 
+/// Uma foto declarada no pedido: a URL (em geral a que o media
+/// endpoint devolveu) e o texto alternativo, quando declarado.
+/// O alt não é conferido aqui: quem barra foto sem alt é o
+/// validador do core, na criação compartilhada.
+struct PhotoInput {
+    url: String,
+    alt: Option<String>,
+}
+
+impl PhotoInput {
+    /// O anexo do rascunho, montado como o painel monta o dele:
+    /// URL, mime chutado pela extensão e o alt declarado (aparado;
+    /// vazio vira `None`). Os metadados reais de mídia local são
+    /// enriquecidos depois, no `create_entry`, pelo caminho que
+    /// já existe.
+    fn into_attachment(self) -> MediaAttachment {
+        MediaAttachment {
+            kind: MediaKind::Image,
+            mime_type: mime_guess(&self.url).to_string(),
+            url: self.url,
+            alt_text: self
+                .alt
+                .map(|alt| alt.trim().to_string())
+                .filter(|alt| !alt.is_empty()),
+            width: None,
+            height: None,
+            duration_secs: None,
+            sha256: None,
+            blurhash: None,
+        }
+    }
+}
+
 /// Rascunho a partir dos campos já extraídos do pedido, qualquer
 /// que seja o formato de entrada: `name` não vazio faz article,
-/// sem `name` é note — a convenção da própria spec Micropub.
+/// sem `name` é note — a convenção da própria spec Micropub. Foto
+/// declarada faz `photo`: é ela quem define o tipo, como o `name`
+/// define o article.
 #[derive(Default)]
 struct MicropubFields {
     name: Option<String>,
@@ -69,6 +115,7 @@ struct MicropubFields {
     categories: Vec<String>,
     published: Option<String>,
     visibility: Option<String>,
+    photos: Vec<PhotoInput>,
 }
 
 fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
@@ -76,7 +123,15 @@ fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
         .name
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty());
-    let entry_type = if title.is_some() {
+    let attachments: Vec<MediaAttachment> = fields
+        .photos
+        .into_iter()
+        .filter(|photo| !photo.url.trim().is_empty())
+        .map(PhotoInput::into_attachment)
+        .collect();
+    let entry_type = if !attachments.is_empty() {
+        EntryType::Photo
+    } else if title.is_some() {
         EntryType::Article
     } else {
         EntryType::Note
@@ -99,7 +154,7 @@ fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
             .map(|tag| tag.trim().to_string())
             .filter(|tag| !tag.is_empty())
             .collect(),
-        attachments: Vec::new(),
+        attachments,
         interaction: Default::default(),
         visibility,
         draft: false,
@@ -112,12 +167,16 @@ fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
 
 /// Form-encoded: `h=entry`, `name`, `content`, `category[]`
 /// repetido (e `category` repetido, que clientes simples também
-/// mandam), `published`, `visibility`. O parsing é por pares
-/// porque a spec usa chaves repetidas e com colchetes, que o
-/// `Form` do axum não coleta em lista.
+/// mandam), `published`, `visibility`, `photo`/`photo[]` com a
+/// URL de cada foto e `photo_alt` com o alt de cada uma, na mesma
+/// ordem. O parsing é por pares porque a spec usa chaves
+/// repetidas e com colchetes, que o `Form` do axum não coleta
+/// em lista.
 fn draft_from_form(body: &[u8]) -> Result<EntryDraft, String> {
     let mut fields = MicropubFields::default();
     let mut h: Option<String> = None;
+    let mut photo_urls: Vec<String> = Vec::new();
+    let mut photo_alts: Vec<String> = Vec::new();
     for (key, value) in url::form_urlencoded::parse(body) {
         let value = value.into_owned();
         match key.as_ref() {
@@ -128,6 +187,8 @@ fn draft_from_form(body: &[u8]) -> Result<EntryDraft, String> {
             "category[]" | "category" => fields.categories.push(value),
             "published" => fields.published = Some(value),
             "visibility" => fields.visibility = Some(value),
+            "photo[]" | "photo" => photo_urls.push(value),
+            "photo_alt" => photo_alts.push(value),
             // `access_token` no corpo é a alternativa da spec ao
             // header; a régua da casa é header-only (SPEC-015) e o
             // campo é ignorado como qualquer outro desconhecido.
@@ -139,6 +200,14 @@ fn draft_from_form(body: &[u8]) -> Result<EntryDraft, String> {
             return Err(format!("h={h} não é suportado: só h=entry"));
         }
     }
+    fields.photos = photo_urls
+        .into_iter()
+        .enumerate()
+        .map(|(index, url)| PhotoInput {
+            url,
+            alt: photo_alts.get(index).cloned(),
+        })
+        .collect();
     fields_to_draft(fields)
 }
 
@@ -174,6 +243,30 @@ fn property_first(
     property_list(properties, key)
         .into_iter()
         .find_map(property_text)
+}
+
+/// Uma foto da propriedade `photo` em JSON: a URL em texto puro
+/// (sem alt — o validador barra na criação) ou o objeto da spec
+/// Micropub, `{"value": "<url>", "alt": "<texto>"}`.
+fn photo_from_json(value: &serde_json::Value) -> Option<PhotoInput> {
+    match value {
+        serde_json::Value::String(url) => Some(PhotoInput {
+            url: url.clone(),
+            alt: None,
+        }),
+        serde_json::Value::Object(object) => {
+            let url = object
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)?;
+            let alt = object
+                .get("alt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            Some(PhotoInput { url, alt })
+        }
+        _ => None,
+    }
 }
 
 /// JSON Micropub: `{"type": ["h-entry"], "properties": {...}}`.
@@ -214,6 +307,10 @@ fn draft_from_json(body: &[u8]) -> Result<EntryDraft, String> {
             .collect(),
         published: property_first(properties, "published"),
         visibility: property_first(properties, "visibility"),
+        photos: property_list(properties, "photo")
+            .into_iter()
+            .filter_map(photo_from_json)
+            .collect(),
     };
     fields_to_draft(fields)
 }
@@ -261,15 +358,92 @@ pub async fn micropub_create(
     }
 }
 
+/// POST /micropub/media: o media endpoint (ticket #41,
+/// SPEC-017). A régua roda antes de qualquer campo ser lido —
+/// sem token com `media:upload`, o corpo nem é interpretado.
+/// O arquivo do campo `file` passa pelo MESMO pipeline da
+/// `trama-media` que o upload do painel usa (`MediaStore::store`:
+/// tipo da assinatura, imagem re-encodada sem EXIF, nome por
+/// hash); sucesso é `201` com `Location` na URL pública da
+/// mídia, a que o caminho `GET /media/{arquivo}` serve.
+pub async fn micropub_media_upload(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    if let Err(response) = authorize_api(&state, &headers, SCOPE_MEDIA_UPLOAD) {
+        return response;
+    }
+    let base = match state.store.actor_profile() {
+        Ok(Some(profile)) => profile.base_url.trim_end_matches('/').to_string(),
+        Ok(None) => {
+            return micropub_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                "instância ainda não configurada",
+            )
+        }
+        Err(_) => {
+            return micropub_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "falha ao ler o perfil da instância",
+            )
+        }
+    };
+    let Some(media) = &state.media else {
+        return micropub_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "mídia local não configurada nesta instância",
+        );
+    };
+    let mut file_bytes: Option<Bytes> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() == Some("file") {
+            match field.bytes().await {
+                Ok(bytes) => file_bytes = Some(bytes),
+                Err(_) => return invalid_request("falha ao ler o arquivo enviado"),
+            }
+        } else {
+            // Campo que não é o arquivo: consome e ignora — o
+            // alt, por exemplo, mora na criação do post, não aqui.
+            let _ = field.bytes().await;
+        }
+    }
+    let Some(bytes) = file_bytes.filter(|bytes| !bytes.is_empty()) else {
+        return invalid_request("campo file ausente ou vazio");
+    };
+    match media.store(&bytes) {
+        Ok(stored) => (
+            StatusCode::CREATED,
+            [(header::LOCATION, format!("{base}{}", stored.url_path()))],
+        )
+            .into_response(),
+        Err(MediaError::Io(_)) => micropub_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "falha ao gravar a mídia",
+        ),
+        // A recusa do pipeline (vazio, SVG, tipo não suportado,
+        // imagem inválida, acima do teto) tem mensagem legível —
+        // é a mesma que o painel mostra à operadora.
+        Err(error) => invalid_request(&error.to_string()),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct MicropubQuery {
     #[serde(default)]
     q: Option<String>,
 }
 
-/// GET /micropub?q=config: a configuração da instância. Sem
-/// `media-endpoint` — ele só é anunciado quando o endpoint de
-/// mídia existir (#41); anunciar antes mentiria para o cliente.
+/// GET /micropub?q=config: a configuração da instância. O
+/// `media-endpoint` só é anunciado quando a instância tem mídia
+/// local configurada e perfil de operadora (#41): sem isso o
+/// endpoint responderia 503 a qualquer upload, e anunciar um
+/// endpoint que não funciona mentiria para o cliente — a mesma
+/// régua que o #40 aplicou quando ele não existia.
 pub async fn micropub_query(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -279,21 +453,35 @@ pub async fn micropub_query(
         return response;
     }
     match query.q.as_deref() {
-        Some("config") => Json(serde_json::json!({
-            "post-types": [
-                {
-                    "type": "note",
-                    "name": "Nota",
-                    "properties": ["content", "category", "published", "visibility"],
-                },
-                {
-                    "type": "article",
-                    "name": "Artigo",
-                    "properties": ["name", "content", "category", "published", "visibility"],
-                },
-            ],
-        }))
-        .into_response(),
+        Some("config") => {
+            let mut config = serde_json::json!({
+                "post-types": [
+                    {
+                        "type": "note",
+                        "name": "Nota",
+                        "properties": ["content", "category", "published", "visibility"],
+                    },
+                    {
+                        "type": "article",
+                        "name": "Artigo",
+                        "properties": ["name", "content", "category", "published", "visibility"],
+                    },
+                    {
+                        "type": "photo",
+                        "name": "Foto",
+                        "properties": ["photo", "content", "category", "published", "visibility"],
+                    },
+                ],
+            });
+            if state.media.is_some() {
+                if let Ok(Some(profile)) = state.store.actor_profile() {
+                    config["media-endpoint"] = serde_json::Value::String(
+                        trama_adapter_indieweb::micropub_media_url(&profile.base_url),
+                    );
+                }
+            }
+            Json(config).into_response()
+        }
         Some(other) => invalid_request(&format!("consulta q={other} ainda não é suportada")),
         None => invalid_request("parâmetro q ausente"),
     }

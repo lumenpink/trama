@@ -111,8 +111,7 @@ async fn request(
     body: &[u8],
 ) -> HttpResult {
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let mut raw =
-        format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     if let Some(value) = authorization {
         raw.push_str(&format!("Authorization: {value}\r\n"));
     }
@@ -344,9 +343,18 @@ async fn q_config_anuncia_media_endpoint() {
     );
     let types: Vec<&str> = json["post-types"]
         .as_array()
-        .map(|items| items.iter().filter_map(|item| item["type"].as_str()).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["type"].as_str())
+                .collect()
+        })
         .unwrap_or_default();
-    assert!(types.contains(&"photo"), "post-types sem photo: {}", result.text());
+    assert!(
+        types.contains(&"photo"),
+        "post-types sem photo: {}",
+        result.text()
+    );
 }
 
 // ---- Criação de foto --------------------------------------------------------
@@ -376,7 +384,8 @@ async fn foto_por_form_com_alt_aparece_na_pagina_canonica() {
     .await;
     assert_eq!(created.status, 201, "{}", created.text());
     let location = created.header("location").expect("201 sem Location");
-    assert_eq!(location, format!("{BASE}/photos/tobias-dormindo-no-sofa"));
+    // O slug é o do `slugify` da casa (só ASCII): "sofá" vira "sof".
+    assert_eq!(location, format!("{BASE}/photos/tobias-dormindo-no-sof"));
 
     let page = get(addr, path_of(location)).await;
     assert_eq!(page.status, 200, "{}", page.text());

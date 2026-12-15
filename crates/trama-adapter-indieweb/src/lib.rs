@@ -36,7 +36,9 @@ pub use indieauth::{
     AUTHORIZATION_ENDPOINT_PATH, TOKEN_ENDPOINT_PATH,
 };
 pub use markdown::{sanitize_html, JoajuRenderer, MarkdownRenderer, RenderError};
-pub use micropub::{micropub_url, MICROPUB_ENDPOINT_PATH};
+pub use micropub::{
+    micropub_media_url, micropub_url, MICROPUB_ENDPOINT_PATH, MICROPUB_MEDIA_ENDPOINT_PATH,
+};
 pub use render::{
     entry_collection, entry_path, is_listable, is_publicly_renderable, render_entry_fragment,
     render_entry_page, render_home, render_reactions, OperatorProfile,
