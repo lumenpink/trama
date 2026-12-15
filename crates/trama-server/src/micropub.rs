@@ -36,7 +36,9 @@ use axum::extract::{Multipart, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
-use trama_core::{EntryType, EntryValidator, MediaAttachment, MediaKind, UniversalEntry, Visibility};
+use trama_core::{
+    EntryType, EntryValidator, MediaAttachment, MediaKind, UniversalEntry, Visibility,
+};
 use trama_media::MediaError;
 
 use crate::api_auth::{

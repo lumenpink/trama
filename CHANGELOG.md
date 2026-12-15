@@ -100,6 +100,29 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `compose::create_entry` das fotos do painel, com o alt por
   imagem barrado pelo validador do core quando falta (`400`,
   nada criado).
+- Micropub — update, delete/undelete e `q=source` (#42, SPEC-018;
+  PR empilhado sobre o #41): o `POST /micropub` despacha por
+  `action` — `update` (replace/add/delete de `name`, `content`,
+  `summary`, `category`, `published`, `visibility` e `photo`, em
+  form-encoded e JSON), `delete` e `undelete`, tudo atrás da
+  régua `api_auth` com escopo `post:write`. Editar cai no mesmo
+  caminho da edição do painel (`apply_draft`, validação do core,
+  `publish_effects`), com slug e URL canônica estáveis — por
+  isso o update responde sempre `204`. Excluir cai no caminho
+  compartilhado extraído para o `compose` (`soft_delete_entry`:
+  Delete AP com a entrada viva, soft delete, entrega
+  enfileirada), que o painel passa a chamar também. Restaurar
+  ganha primitiva própria no storage (`restore_entry`, espelho
+  do soft delete) e a leitura de gestão
+  `entry_by_canonical_url_including_deleted`, que enxerga o
+  tombstone para distinguir viva, excluída e inexistente — cada
+  estado com seu erro nomeado, sem efeito colateral.
+  `GET /micropub?q=source&url=...` devolve a representação
+  Micropub do post vivo (`h-entry` com as propriedades
+  presentes, `photo` em texto ou `{value, alt}`, `visibility`
+  sempre), exigindo `post:write` como as ações; post excluído é
+  erro nomeado, não representação — o tombstone é registro
+  interno, e quem age sobre ele tem o `undelete`.
 
 ## [0.1.0] — 2026-12-13
 

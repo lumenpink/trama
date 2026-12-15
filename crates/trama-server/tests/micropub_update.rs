@@ -201,11 +201,18 @@ async fn cria_nota(addr: std::net::SocketAddr, token: &str, content: &str) -> St
     let created = post_form(
         addr,
         Some(&bearer(token)),
-        &[("h", "entry"), ("content", content), ("category[]", "teste")],
+        &[
+            ("h", "entry"),
+            ("content", content),
+            ("category[]", "teste"),
+        ],
     )
     .await;
     assert_eq!(created.status, 201, "{}", created.body);
-    created.header("location").expect("201 sem Location").to_string()
+    created
+        .header("location")
+        .expect("201 sem Location")
+        .to_string()
 }
 
 // ---- q=source -----------------------------------------------------------------
@@ -222,7 +229,10 @@ async fn q_source_devolve_as_propriedades_do_post() {
     let json = source.json();
     assert_eq!(json["type"], serde_json::json!(["h-entry"]));
     let properties = &json["properties"];
-    assert_eq!(properties["content"], serde_json::json!(["Nota para consultar"]));
+    assert_eq!(
+        properties["content"],
+        serde_json::json!(["Nota para consultar"])
+    );
     assert_eq!(properties["category"], serde_json::json!(["teste"]));
     assert_eq!(properties["visibility"], serde_json::json!(["public"]));
     assert!(properties["published"][0].is_string(), "{}", source.body);
@@ -236,7 +246,15 @@ async fn q_source_sem_url_e_erro_nomeado() {
     let token = indieauth_token(&store, &["post:write"]);
     let addr = serve(store).await;
 
-    let result = request(addr, "GET", "/micropub?q=source", Some(&bearer(&token)), None, "").await;
+    let result = request(
+        addr,
+        "GET",
+        "/micropub?q=source",
+        Some(&bearer(&token)),
+        None,
+        "",
+    )
+    .await;
     assert_eq!(result.status, 400, "{}", result.body);
     assert_eq!(result.json()["error"], "invalid_request");
 }
@@ -252,7 +270,10 @@ async fn q_source_de_url_inexistente_e_erro_nomeado() {
     let json = result.json();
     assert_eq!(json["error"], "invalid_request");
     assert!(
-        json["error_description"].as_str().unwrap_or_default().contains("não encontrado"),
+        json["error_description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("não encontrado"),
         "{}",
         result.body
     );
@@ -288,7 +309,10 @@ async fn update_json_replace_e_add_muda_a_pagina_canonica() {
 
     let source = q_source(addr, &token, &url).await;
     let properties = &source.json()["properties"];
-    assert_eq!(properties["content"], serde_json::json!(["Conteúdo editado"]));
+    assert_eq!(
+        properties["content"],
+        serde_json::json!(["Conteúdo editado"])
+    );
     assert_eq!(
         properties["category"],
         serde_json::json!(["teste", "nova-tag"]),
@@ -569,7 +593,10 @@ async fn ciclo_delete_undelete() {
     let json = source.json();
     assert_eq!(json["error"], "invalid_request");
     assert!(
-        json["error_description"].as_str().unwrap_or_default().contains("excluído"),
+        json["error_description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("excluído"),
         "{}",
         source.body
     );
@@ -638,7 +665,10 @@ async fn acoes_em_post_excluido_e_em_inexistente_sao_erros_sem_efeito() {
     .await;
     assert_eq!(again.status, 400, "{}", again.body);
     assert!(
-        again.json()["error_description"].as_str().unwrap_or_default().contains("excluído"),
+        again.json()["error_description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("excluído"),
         "{}",
         again.body
     );
@@ -655,7 +685,10 @@ async fn acoes_em_post_excluido_e_em_inexistente_sao_erros_sem_efeito() {
     .await;
     assert_eq!(update.status, 400, "{}", update.body);
     assert!(
-        update.json()["error_description"].as_str().unwrap_or_default().contains("excluído"),
+        update.json()["error_description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("excluído"),
         "{}",
         update.body
     );
@@ -706,7 +739,15 @@ async fn escopo_errado_recebe_403_em_todas_as_acoes() {
     assert_eq!(source.json()["scope"], "post:write");
 
     // E sem token, 401 — inclusive no q=source.
-    let sem_token = request(addr, "GET", &format!("/micropub?q=source&url={}", urlencode(&url)), None, None, "").await;
+    let sem_token = request(
+        addr,
+        "GET",
+        &format!("/micropub?q=source&url={}", urlencode(&url)),
+        None,
+        None,
+        "",
+    )
+    .await;
     assert_eq!(sem_token.status, 401, "{}", sem_token.body);
     assert_eq!(sem_token.json()["error"], "invalid_token");
 
