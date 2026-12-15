@@ -22,6 +22,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   nomear só os comandos de uma vez (nome explícito segue
   validado na partida); sem raiz de tenants, o laço de um tenant
   só é o histórico, intocado.
+- Laços de fundo multi-tenant aprovados com a pilha do
+  condomínio em 2026-12-15.
 - Resolução de tenant pelo domínio (#52, SPEC-021; segunda fatia
   do ADR-007): com a raiz de tenants configurada, o processo serve
   todos os domínios de uma vez e um middleware resolve cada
