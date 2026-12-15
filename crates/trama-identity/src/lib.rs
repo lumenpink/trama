@@ -33,10 +33,12 @@
 //! - Tokens de API: só o SHA-256 no banco; o token em si aparece uma vez, na
 //!   criação.
 //!
-//! Sem Passkeys, IndieAuth ou Micropub nesta fatia (ADR-006). A primitiva de
+//! Sem Passkeys ou Micropub (ADR-006). A primitiva de
 //! sessão (cookie assinado HMAC) fica pronta e testada isolada para o cliente
-//! web do ticket #11.
+//! web do ticket #11. Os códigos de autorização IndieAuth (#29, SPEC-013)
+//! moram em [`authcodes`]: emissão e resgate com PKCE sobre o storage.
 
+mod authcodes;
 mod keys;
 mod password;
 mod secrets;
@@ -44,6 +46,10 @@ mod session;
 mod setup;
 mod tokens;
 
+pub use authcodes::{
+    issue_auth_code, pkce_s256_challenge, redeem_auth_code, verify_pkce_s256, AuthCodeGrant,
+    AUTH_CODE_TTL_SECS,
+};
 pub use keys::ApSigner;
 pub use password::{change_password, set_initial_password, verify_password};
 pub use session::SessionSigner;

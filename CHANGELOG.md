@@ -17,6 +17,19 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   tickets #29 e #30.
 - Descoberta e metadata IndieAuth aprovadas com a pilha IndieAuth
   em 2026-12-15.
+- IndieAuth — endpoint de autorização (#29, SPEC-013; PR empilhado
+  sobre o #28): `GET`/`POST /auth/authorize` com o login do cliente
+  web reaproveitado (o login ganha `next` restrito a este fluxo),
+  tela de consentimento com nome descoberto do cliente, PKCE S256
+  obrigatório, `redirect_uri` validado contra os redirects que o
+  cliente declara na própria página (busca pelo fetch guardado
+  anti-SSRF) e código de autorização de uso único e vida de
+  10 minutos, gravado só como hash (migração 8). A primitiva de
+  resgate (`trama_identity::redeem_auth_code`: consome na primeira
+  tentativa, confere expiração, vínculo e PKCE) nasce pronta para o
+  token endpoint do #30.
+- Endpoint de autorização IndieAuth aprovado com a pilha IndieAuth
+  em 2026-12-15.
 
 ## [0.1.0] — 2026-12-13
 

@@ -18,7 +18,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::Deserialize;
 use trama_adapter_activitypub::{delete_activity, entry_activity, update_activity};
-use trama_adapter_indieweb::{entry_collection, JoajuRenderer};
+use trama_adapter_indieweb::{entry_collection, JoajuRenderer, AUTHORIZATION_ENDPOINT_PATH};
 use trama_core::{
     EntryType, EntryValidator, InteractionContext, MediaAttachment, MediaKind, Protocol,
     UniversalEntry, Visibility,
@@ -159,7 +159,7 @@ fn unavailable() -> Response {
         .into_response()
 }
 
-fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     for part in raw.split(';') {
         let part = part.trim();
@@ -219,24 +219,52 @@ fn secure_cookie(state: &AppState) -> &'static str {
 
 // ---- Login / logout -------------------------------------------------------
 
-pub async fn login_page(State(state): State<Arc<AppState>>) -> Response {
+#[derive(Debug, Default, Deserialize)]
+pub struct LoginQuery {
+    #[serde(default)]
+    next: Option<String>,
+}
+
+/// Para onde o login pode devolver a operadora: só o pedido de
+/// autorização IndieAuth (#29, SPEC-013), como caminho local desta
+/// instância. É glue de um fluxo só — `next` genérico viraria
+/// redirect aberto esperando um form adulterado.
+fn valid_login_next(next: Option<&str>) -> Option<&str> {
+    let next = next?;
+    (next == AUTHORIZATION_ENDPOINT_PATH
+        || next.starts_with(&format!("{AUTHORIZATION_ENDPOINT_PATH}?")))
+    .then_some(next)
+}
+
+pub async fn login_page(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<LoginQuery>,
+) -> Response {
     let Some(_admin) = &state.admin else {
         return unavailable();
     };
-    login_form(&state, None)
+    login_form(&state, None, valid_login_next(query.next.as_deref()))
 }
 
-fn login_form(state: &AppState, error: Option<&str>) -> Response {
+fn login_form(state: &AppState, error: Option<&str>, next: Option<&str>) -> Response {
     let mut bytes = [0u8; 16];
     OsRng.fill_bytes(&mut bytes);
     let csrf = hex(&bytes);
     let error_html = error
         .map(|message| format!("<p class=\"erro\">{}</p>", esc(message)))
         .unwrap_or_default();
+    let next_input = next
+        .map(|next| {
+            format!(
+                "<input type=\"hidden\" name=\"next\" value=\"{}\">",
+                esc(next)
+            )
+        })
+        .unwrap_or_default();
     let body = format!(
         "<h1>Entrar no Trama</h1>{error_html}\
          <form method=\"post\" action=\"/admin/login\">\
-         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{next_input}\
          <label for=\"password\">Senha da operadora</label>\
          <input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>\
          <button type=\"submit\">Entrar</button></form>"
@@ -258,6 +286,10 @@ fn login_form(state: &AppState, error: Option<&str>) -> Response {
 pub struct LoginForm {
     password: String,
     csrf: String,
+    /// Volta do fluxo IndieAuth (#29): validado de novo na submissão,
+    /// nunca confiado do form.
+    #[serde(default)]
+    next: Option<String>,
 }
 
 pub async fn login_submit(
@@ -293,6 +325,7 @@ pub async fn login_submit(
         Ok(true) => {
             admin.clear_failures();
             let token = admin.session.issue("operator", now + SESSION_TTL_SECS);
+            let target = valid_login_next(form.next.as_deref()).unwrap_or("/admin");
             (
                 [(
                     header::SET_COOKIE,
@@ -301,13 +334,17 @@ pub async fn login_submit(
                         secure_cookie(&state)
                     ),
                 )],
-                Redirect::to("/admin"),
+                Redirect::to(target),
             )
                 .into_response()
         }
         _ => {
             admin.record_failure(now);
-            let mut response = login_form(&state, Some("Senha não confere."));
+            let mut response = login_form(
+                &state,
+                Some("Senha não confere."),
+                valid_login_next(form.next.as_deref()),
+            );
             *response.status_mut() = StatusCode::UNAUTHORIZED;
             response
         }

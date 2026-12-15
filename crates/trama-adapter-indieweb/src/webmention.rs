@@ -475,7 +475,7 @@ pub fn discover_endpoint(link_headers: &[String], html: Option<&str>, base: &Url
 }
 
 /// Divide um cabeçalho `Link` nas vírgulas fora de `<…>` e de aspas.
-fn split_link_header(header: &str) -> Vec<String> {
+pub(crate) fn split_link_header(header: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut in_angle = false;

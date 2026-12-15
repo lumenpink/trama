@@ -1,18 +1,32 @@
-//! Descoberta e metadata IndieAuth (ticket #28, SPEC-012).
+//! Descoberta e metadata IndieAuth (ticket #28, SPEC-012) e o
+//! endpoint de autorização (ticket #29, SPEC-013).
 //!
-//! Esta fatia só anuncia e descreve: os fluxos do authorization
-//! endpoint e do token endpoint são dos tickets #29 e #30. As URLs
-//! anunciadas vêm das constantes do adapter IndieWeb — a mesma fonte
-//! das tags `<link>` do HTML — então header, HTML e metadata nunca
-//! divergem.
+//! A fatia do #28 só anuncia e descreve; a do #29 serve o
+//! authorization endpoint: login reaproveitado do cliente web (#11),
+//! tela de consentimento, PKCE S256 obrigatório, validação do
+//! `redirect_uri` contra o que o cliente declara na própria página
+//! (buscada com o fetch guardado anti-SSRF) e código de autorização
+//! de uso único emitido pela `trama-identity`. A troca do código por
+//! token é do #30. As URLs anunciadas vêm das constantes do adapter
+//! IndieWeb — a mesma fonte das tags `<link>` do HTML — então header,
+//! HTML e metadata nunca divergem.
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::State;
-use axum::response::{IntoResponse, Json, Response};
-use trama_adapter_indieweb::{authorization_endpoint_url, token_endpoint_url, OperatorProfile};
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Json, Redirect, Response};
+use serde::Deserialize;
+use trama_adapter_indieweb::{
+    authorization_endpoint_url, client_display_name, discover_redirect_uris, parse_client_metadata,
+    same_origin, token_endpoint_url, urls_equivalent, validate_client_id, OperatorProfile,
+    AUTHORIZATION_ENDPOINT_PATH,
+};
+use url::Url;
 
-use crate::{operator_profile, unavailable, AppState};
+use crate::admin::{check_csrf, csrf_input, esc, page};
+use crate::{operator_profile, unavailable, AdminState, AppState};
 
 /// Vocabulário de escopos dos tokens do Trama: formato `recurso:ação`
 /// da `trama-identity`, lista canônica do ADR-005. É a mesma lista
@@ -61,4 +75,572 @@ pub(crate) async fn oauth_authorization_server_metadata(
         return unavailable();
     };
     Json(authorization_server_metadata(&profile)).into_response()
+}
+
+// ---- Endpoint de autorização (ticket #29, SPEC-013) -----------------------
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Percent-encoding estrito (RFC 3986): só os não-reservados passam.
+/// É com ele que o pedido de autorização é remontado no `next` do
+/// login — ida e volta sem ambiguidade.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Parâmetros do pedido de autorização, como chegam (query do GET;
+/// o POST da decisão remonta a mesma forma dos campos do form).
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct AuthorizeQuery {
+    #[serde(default)]
+    response_type: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    redirect_uri: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    code_challenge: Option<String>,
+    #[serde(default)]
+    code_challenge_method: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    me: Option<String>,
+}
+
+/// Pedido validado e normalizado: URLs parseadas, escopos pedidos
+/// deduplicados, PKCE conferido. Erro aqui é página 400 do Trama —
+/// nunca redirect, porque o redirect ainda não foi validado.
+struct AuthorizeRequest {
+    /// `response_type` como veio (`code` ou o apelido legado `id`),
+    /// para remontar o pedido e o form sem reescrever a história.
+    response_type: String,
+    client_id: Url,
+    redirect_uri: Url,
+    state: Option<String>,
+    requested_scopes: Vec<String>,
+    code_challenge: String,
+}
+
+impl AuthorizeRequest {
+    /// Sem escopo pedido (ou fluxo `id`), o código só prova
+    /// identidade: o token endpoint não emite access token para ele.
+    fn identity_only(&self) -> bool {
+        self.requested_scopes.is_empty()
+    }
+}
+
+fn validate_request(query: &AuthorizeQuery) -> Result<AuthorizeRequest, String> {
+    let response_type = query.response_type.as_deref().unwrap_or("code");
+    let identity_alias = match response_type {
+        "code" => false,
+        "id" => true,
+        other => return Err(format!("response_type não suportado: {other}")),
+    };
+    let client_raw = query
+        .client_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("client_id é obrigatório")?;
+    let client_id =
+        Url::parse(client_raw).map_err(|_| "client_id não é uma URL absoluta".to_string())?;
+    validate_client_id(&client_id)?;
+    let redirect_raw = query
+        .redirect_uri
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("redirect_uri é obrigatório")?;
+    let redirect_uri =
+        Url::parse(redirect_raw).map_err(|_| "redirect_uri não é uma URL absoluta".to_string())?;
+    if redirect_uri.fragment().is_some() {
+        return Err("redirect_uri não pode ter fragmento".to_string());
+    }
+    // PKCE obrigatório, e só S256: método ausente no RFC 7636 é
+    // `plain`, e `plain` aqui é recusa (a metadata já declarava).
+    let code_challenge = query
+        .code_challenge
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("code_challenge é obrigatório (PKCE)")?
+        .to_string();
+    match query.code_challenge_method.as_deref() {
+        Some("S256") => {}
+        _ => return Err("code_challenge_method precisa ser S256".to_string()),
+    }
+    let mut requested_scopes: Vec<String> = Vec::new();
+    if !identity_alias {
+        if let Some(scope) = &query.scope {
+            for item in scope.split_whitespace() {
+                if !requested_scopes.iter().any(|seen| seen == item) {
+                    requested_scopes.push(item.to_string());
+                }
+            }
+        }
+    }
+    Ok(AuthorizeRequest {
+        response_type: response_type.to_string(),
+        client_id,
+        redirect_uri,
+        state: query.state.clone().filter(|value| !value.is_empty()),
+        requested_scopes,
+        code_challenge,
+    })
+}
+
+/// O pedido remontado como caminho + query, na ordem canônica dos
+/// parâmetros: é o `next` do login e o destino da volta.
+fn authorize_url(request: &AuthorizeRequest) -> String {
+    let mut fields: Vec<(&str, String)> = vec![
+        ("response_type", request.response_type.clone()),
+        ("client_id", request.client_id.to_string()),
+        ("redirect_uri", request.redirect_uri.to_string()),
+    ];
+    if let Some(state) = &request.state {
+        fields.push(("state", state.clone()));
+    }
+    if !request.requested_scopes.is_empty() {
+        fields.push(("scope", request.requested_scopes.join(" ")));
+    }
+    fields.push(("code_challenge", request.code_challenge.clone()));
+    fields.push(("code_challenge_method", "S256".to_string()));
+    let query = fields
+        .iter()
+        .map(|(key, value)| format!("{key}={}", percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{AUTHORIZATION_ENDPOINT_PATH}?{query}")
+}
+
+/// Sessão válida do cliente web, sem o redirect do `require_auth`:
+/// quem decide o destino da operadora sem sessão é o authorize
+/// (login com `next` para este pedido).
+fn session(state: &AppState, headers: &HeaderMap) -> Option<(AdminState, String)> {
+    let admin = state.admin.clone()?;
+    let token = crate::admin::cookie_value(headers, "trama_session")?;
+    admin
+        .session
+        .verify(&token, now_unix())
+        .map(|_| (admin, token))
+}
+
+fn error_page(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        page(
+            "Autorização recusada",
+            &format!(
+                "<h1>Autorização recusada</h1><p class=\"erro\">{}</p>\
+                 <p><a href=\"/\">Voltar ao site</a></p>",
+                esc(message)
+            ),
+        ),
+    )
+        .into_response()
+}
+
+/// O que a página do cliente conta sobre ele: nome para exibir e os
+/// redirects que ele declara para si.
+struct ClientInfo {
+    name: Option<String>,
+    declared: Vec<Url>,
+}
+
+/// Busca a página do `client_id` com o fetch guardado do servidor
+/// (o mesmo anti-SSRF do webmention; cliente novo, nenhum). Falha de
+/// busca não é erro do pedido: a lista de declarados nasce vazia e
+/// só o caso base (mesma autoridade) passa na validação.
+async fn fetch_client_info(state: &AppState, client_id: &Url) -> ClientInfo {
+    let empty = ClientInfo {
+        name: None,
+        declared: Vec::new(),
+    };
+    let Ok(response) = state.fetcher.get(client_id).await else {
+        return empty;
+    };
+    if !(200..300).contains(&response.status) {
+        return empty;
+    }
+    let link_headers = response.header_values("link");
+    let body = response.body_text();
+    if response.content_type().as_deref() == Some("application/json") {
+        // Documento de metadata do cliente: só vale se o `client_id`
+        // dentro dele for a URL buscada (spec §4.2.1).
+        if let Some(metadata) = parse_client_metadata(&body) {
+            let declared_by_doc = metadata.client_id.as_deref().is_some_and(|declared| {
+                Url::parse(declared).is_ok_and(|url| urls_equivalent(&url, client_id))
+            });
+            if declared_by_doc {
+                let mut declared = discover_redirect_uris(&link_headers, None, &response.final_url);
+                for raw in &metadata.redirect_uris {
+                    if let Ok(url) = response.final_url.join(raw) {
+                        if !declared.contains(&url) {
+                            declared.push(url);
+                        }
+                    }
+                }
+                return ClientInfo {
+                    name: metadata.client_name,
+                    declared,
+                };
+            }
+        }
+        return empty;
+    }
+    ClientInfo {
+        name: client_display_name(&body),
+        declared: discover_redirect_uris(&link_headers, Some(&body), &response.final_url),
+    }
+}
+
+/// A regra da spec §4.2.2/§5.2: mesma autoridade do `client_id`
+/// passa sem declaração; autoridade diferente exige correspondência
+/// exata com um redirect declarado pelo cliente.
+fn redirect_allowed(request: &AuthorizeRequest, info: &ClientInfo) -> bool {
+    same_origin(&request.client_id, &request.redirect_uri)
+        || info
+            .declared
+            .iter()
+            .any(|declared| urls_equivalent(declared, &request.redirect_uri))
+}
+
+fn scope_description(scope: &str) -> &'static str {
+    match scope {
+        "post:write" => "publicar e editar posts",
+        "media:upload" => "enviar mídia",
+        "reactions:read" => "ler as reações recebidas",
+        _ => "",
+    }
+}
+
+fn hidden(name: &str, value: &str) -> String {
+    format!(
+        "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
+        esc(value)
+    )
+}
+
+/// Tela de consentimento: quem pede, para onde volta, o que está
+/// sendo pedido — escopo suportado vira checkbox marcado; o resto é
+/// texto, nunca opção concedível.
+fn consent_page(
+    admin: &AdminState,
+    token: &str,
+    request: &AuthorizeRequest,
+    info: &ClientInfo,
+) -> Response {
+    let client_label = match &info.name {
+        Some(name) => format!(
+            "<strong>{}</strong> (<a href=\"{}\">{}</a>)",
+            esc(name),
+            esc(request.client_id.as_ref()),
+            esc(request.client_id.as_ref())
+        ),
+        None => format!(
+            "<a href=\"{}\">{}</a>",
+            esc(request.client_id.as_ref()),
+            esc(request.client_id.as_ref())
+        ),
+    };
+    let mut scope_block = String::new();
+    if request.identity_only() {
+        scope_block.push_str(
+            "<p>Este aplicativo quer apenas <strong>confirmar a sua identidade</strong>: \
+             nenhum acesso ao seu Trama será concedido, só a confirmação de que \
+             você é a dona deste endereço.</p>",
+        );
+    } else {
+        let mut items = String::new();
+        let mut unsupported = Vec::new();
+        for scope in &request.requested_scopes {
+            if SUPPORTED_SCOPES.contains(&scope.as_str()) {
+                items.push_str(&format!(
+                    "<label><input type=\"checkbox\" name=\"scope\" value=\"{}\" checked \
+                     style=\"width:auto\"> {} — {}</label>",
+                    esc(scope),
+                    esc(scope),
+                    scope_description(scope),
+                ));
+            } else {
+                unsupported.push(scope.as_str());
+            }
+        }
+        scope_block.push_str(&format!(
+            "<p>Este aplicativo pede acesso ao seu Trama. Marque o que ele pode fazer:</p>{items}"
+        ));
+        if !unsupported.is_empty() {
+            scope_block.push_str(&format!(
+                "<p>Escopos pedidos que esta instância não suporta (não serão concedidos): {}</p>",
+                esc(&unsupported.join(", "))
+            ));
+        }
+    }
+    let state_input = request
+        .state
+        .as_deref()
+        .map(|state| hidden("state", state))
+        .unwrap_or_default();
+    let body = format!(
+        "<h1>Autorizar aplicativo</h1>\
+         <p>{client_label} quer se conectar ao seu Trama.</p>{scope_block}\
+         <p>Depois da sua decisão, você volta para <code>{}</code>.</p>\
+         <form method=\"post\" action=\"{AUTHORIZATION_ENDPOINT_PATH}\">{csrf}\
+         {client_input}{redirect_input}{state_input}{type_input}{challenge_input}\
+         <input type=\"hidden\" name=\"code_challenge_method\" value=\"S256\">\
+         <input type=\"hidden\" name=\"requested_scope\" value=\"{requested}\">\
+         <button type=\"submit\" name=\"decision\" value=\"approve\">Autorizar</button>\
+         <button type=\"submit\" name=\"decision\" value=\"deny\">Cancelar</button></form>",
+        esc(request.redirect_uri.as_ref()),
+        csrf = csrf_input(admin, token),
+        client_input = hidden("client_id", request.client_id.as_ref()),
+        redirect_input = hidden("redirect_uri", request.redirect_uri.as_ref()),
+        type_input = hidden("response_type", &request.response_type),
+        challenge_input = hidden("code_challenge", &request.code_challenge),
+        requested = esc(&request.requested_scopes.join(" ")),
+    );
+    page("Autorizar aplicativo", &body).into_response()
+}
+
+/// Redirect 302 para o cliente, com os parâmetros na query do
+/// `redirect_uri` já validado (spec §5.2.1 / RFC 9207).
+fn redirect_back(request: &AuthorizeRequest, params: &[(&str, &str)]) -> Response {
+    let mut url = request.redirect_uri.clone();
+    {
+        let mut query = url.query_pairs_mut();
+        for (key, value) in params {
+            query.append_pair(key, value);
+        }
+    }
+    (StatusCode::FOUND, [(header::LOCATION, url.to_string())]).into_response()
+}
+
+/// `GET /auth/authorize`: valida o pedido, garante a sessão (login
+/// com volta) e mostra o consentimento.
+pub(crate) async fn authorize_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<AuthorizeQuery>,
+) -> Response {
+    let Some(_profile) = operator_profile(&state.store) else {
+        return unavailable();
+    };
+    if state.admin.is_none() {
+        return unavailable();
+    }
+    let request = match validate_request(&query) {
+        Ok(request) => request,
+        Err(message) => return error_page(StatusCode::BAD_REQUEST, &message),
+    };
+    let Some((admin, token)) = session(&state, &headers) else {
+        let next = percent_encode(&authorize_url(&request));
+        return Redirect::to(&format!("/admin/login?next={next}")).into_response();
+    };
+    let info = fetch_client_info(&state, &request.client_id).await;
+    if !redirect_allowed(&request, &info) {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "o redirect_uri não é da mesma origem do cliente nem foi declarado por ele",
+        );
+    }
+    consent_page(&admin, &token, &request, &info)
+}
+
+/// Form da decisão: os parâmetros do pedido voltam em campos
+/// ocultos — dado de terceiro, revalidado inteiro no servidor.
+/// O parse é manual (não o `Form` do axum) porque o
+/// `serde_urlencoded` não coleta chave repetida em lista, e os
+/// escopos marcados são justamente chaves `scope` repetidas.
+struct AuthorizeForm {
+    csrf: String,
+    decision: String,
+    client_id: Option<String>,
+    redirect_uri: Option<String>,
+    state: Option<String>,
+    response_type: Option<String>,
+    code_challenge: Option<String>,
+    code_challenge_method: Option<String>,
+    requested_scope: Option<String>,
+    scope: Vec<String>,
+}
+
+/// Decodifica um componente urlencoded (`+` é espaço, `%XX` é byte).
+fn form_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let pair = &value[i + 1..i + 3];
+                match u8::from_str_radix(pair, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Corpo urlencoded como pares (chave, valor), na ordem enviada —
+/// chave repetida aparece repetida, que é o ponto.
+fn parse_form(body: &str) -> Vec<(String, String)> {
+    body.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (form_decode(key), form_decode(value))
+        })
+        .collect()
+}
+
+fn form_one(pairs: &[(String, String)], name: &str) -> Option<String> {
+    pairs
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+fn form_from_body(body: &str) -> AuthorizeForm {
+    let pairs = parse_form(body);
+    AuthorizeForm {
+        csrf: form_one(&pairs, "csrf").unwrap_or_default(),
+        decision: form_one(&pairs, "decision").unwrap_or_default(),
+        client_id: form_one(&pairs, "client_id"),
+        redirect_uri: form_one(&pairs, "redirect_uri"),
+        state: form_one(&pairs, "state"),
+        response_type: form_one(&pairs, "response_type"),
+        code_challenge: form_one(&pairs, "code_challenge"),
+        code_challenge_method: form_one(&pairs, "code_challenge_method"),
+        requested_scope: form_one(&pairs, "requested_scope"),
+        scope: pairs
+            .iter()
+            .filter(|(key, _)| key == "scope")
+            .map(|(_, value)| value.clone())
+            .collect(),
+    }
+}
+
+/// `POST /auth/authorize`: a decisão da operadora. Revalida tudo
+/// (cliente, redirect buscando a página do cliente de novo, PKCE),
+/// confere o CSRF da sessão e só então nega com redirect ou emite o
+/// código com os escopos consentidos.
+pub(crate) async fn authorize_submit(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(profile) = operator_profile(&state.store) else {
+        return unavailable();
+    };
+    if state.admin.is_none() {
+        return unavailable();
+    }
+    let form = form_from_body(&String::from_utf8_lossy(&body));
+    let query = AuthorizeQuery {
+        response_type: form.response_type.clone(),
+        client_id: form.client_id.clone(),
+        redirect_uri: form.redirect_uri.clone(),
+        state: form.state.clone(),
+        scope: form.requested_scope.clone(),
+        code_challenge: form.code_challenge.clone(),
+        code_challenge_method: form.code_challenge_method.clone(),
+        me: None,
+    };
+    let request = match validate_request(&query) {
+        Ok(request) => request,
+        Err(message) => return error_page(StatusCode::BAD_REQUEST, &message),
+    };
+    let Some((admin, token)) = session(&state, &headers) else {
+        let next = percent_encode(&authorize_url(&request));
+        return Redirect::to(&format!("/admin/login?next={next}")).into_response();
+    };
+    if let Err(response) = check_csrf(&admin, &token, &form.csrf) {
+        return response;
+    }
+    let info = fetch_client_info(&state, &request.client_id).await;
+    if !redirect_allowed(&request, &info) {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "o redirect_uri não é da mesma origem do cliente nem foi declarado por ele",
+        );
+    }
+    match form.decision.as_str() {
+        "deny" => {
+            let mut params = vec![("error", "access_denied")];
+            if let Some(state_value) = &request.state {
+                params.push(("state", state_value.as_str()));
+            }
+            redirect_back(&request, &params)
+        }
+        "approve" => {
+            // Concedido = marcado ∩ pedido ∩ suportado: nem o
+            // cliente nem um form adulterado ampliam o consentido.
+            let granted: Vec<String> = form
+                .scope
+                .iter()
+                .filter(|scope| {
+                    request.requested_scopes.contains(scope)
+                        && SUPPORTED_SCOPES.contains(&scope.as_str())
+                })
+                .cloned()
+                .collect();
+            let now = trama_storage_sqlite::now_rfc3339();
+            match trama_identity::issue_auth_code(
+                &state.store,
+                request.client_id.as_ref(),
+                request.redirect_uri.as_ref(),
+                granted,
+                &request.code_challenge,
+                &now,
+            ) {
+                Ok(code) => {
+                    let mut params = vec![("code", code.as_str())];
+                    if let Some(state_value) = &request.state {
+                        params.push(("state", state_value.as_str()));
+                    }
+                    params.push(("iss", base(&profile)));
+                    redirect_back(&request, &params)
+                }
+                Err(error) => error_page(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("não foi possível emitir o código: {error}"),
+                ),
+            }
+        }
+        _ => error_page(
+            StatusCode::BAD_REQUEST,
+            "decisão desconhecida: use Autorizar ou Cancelar",
+        ),
+    }
 }

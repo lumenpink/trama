@@ -38,7 +38,29 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_5,
     MIGRATION_6,
     MIGRATION_7,
+    MIGRATION_8,
 ];
+
+/// IndieAuth (ticket #29, SPEC-013): códigos de autorização do
+/// endpoint de autorização. Só o SHA-256 do código mora no banco
+/// (como nos `api_tokens`, ADR-005); o código em si aparece uma vez,
+/// no redirect para o cliente. Vida curta (`expires_at` = criação +
+/// 600s) e uso único (`used_at` carimbado no primeiro resgate — a
+/// primitiva de resgate é da `trama-identity`, o endpoint HTTP é o
+/// ticket #30).
+const MIGRATION_8: &str = r#"
+CREATE TABLE auth_codes (
+    code_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    scopes_json TEXT NOT NULL DEFAULT '[]',
+    code_challenge TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+);
+CREATE INDEX idx_auth_codes_expires ON auth_codes(expires_at);
+"#;
 
 /// Moderação operável (ticket #13, SPEC-011): a visibilidade
 /// `followers` entra no CHECK de `entries`. SQLite não altera CHECK,

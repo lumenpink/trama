@@ -226,6 +226,26 @@ pub struct ApiToken {
     pub revoked_at: Option<String>,
 }
 
+/// Código de autorização IndieAuth (ticket #29, SPEC-013): só o
+/// SHA-256 do código mora no banco, como nos tokens. `used_at` é o
+/// carimbo do primeiro resgate — tentativa de resgate queima o
+/// código, então reuso é impossível por construção.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuthCode {
+    pub code_hash: String,
+    /// URL do cliente, na forma normalizada que o servidor gravou.
+    pub client_id: String,
+    /// Redirect validado na emissão, na forma normalizada.
+    pub redirect_uri: String,
+    /// Escopos concedidos no consentimento (nunca além do pedido).
+    pub scopes: Vec<String>,
+    /// Desafio PKCE S256 que o resgate precisa provar.
+    pub code_challenge: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub used_at: Option<String>,
+}
+
 /// Entrada da blocklist de moderação (ADR-006: desde a saída).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlocklistEntry {
@@ -1314,6 +1334,61 @@ impl SqliteStore {
         Ok(tokens)
     }
 
+    /// Grava um código de autorização IndieAuth (só o hash, #29).
+    pub fn create_auth_code(&self, code: &AuthCode) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO auth_codes
+                 (code_hash, client_id, redirect_uri, scopes_json, code_challenge,
+                  created_at, expires_at, used_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                code.code_hash,
+                code.client_id,
+                code.redirect_uri,
+                serde_json::to_string(&code.scopes).map_err(json_err)?,
+                code.code_challenge,
+                code.created_at,
+                code.expires_at,
+                code.used_at,
+            ],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Código de autorização pelo hash — usado ou não, expirado ou
+    /// não: quem classifica o resgate é a `trama-identity`.
+    pub fn auth_code_by_hash(&self, code_hash: &str) -> Result<Option<AuthCode>> {
+        let conn = self.lock()?;
+        let code = conn
+            .query_row(
+                "SELECT code_hash, client_id, redirect_uri, scopes_json, code_challenge,
+                        created_at, expires_at, used_at
+                 FROM auth_codes WHERE code_hash = ?1",
+                params![code_hash],
+                row_to_auth_code,
+            )
+            .optional()
+            .map_err(map_err)?;
+        Ok(code)
+    }
+
+    /// Carimba o resgate do código, uma vez só: a atualização só pega
+    /// em código ainda não usado, então dois resgates concorrentes
+    /// nunca passam os dois. `false` = já estava usado (ou não existe).
+    pub fn mark_auth_code_used(&self, code_hash: &str, used_at: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE auth_codes SET used_at = ?2
+                 WHERE code_hash = ?1 AND used_at IS NULL",
+                params![code_hash, used_at],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
     /// Bloqueia domínio ou ator. Domínio é normalizado para minúsculas e sem
     /// ponto final. Repetir o mesmo bloqueio atualiza o motivo.
     pub fn block(&self, kind: &str, value: &str, reason: Option<&str>, now: &str) -> Result<()> {
@@ -2061,6 +2136,20 @@ fn row_to_api_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiToken> {
         created_at: row.get(4)?,
         last_used_at: row.get(5)?,
         revoked_at: row.get(6)?,
+    })
+}
+
+fn row_to_auth_code(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuthCode> {
+    let scopes_json: String = row.get(3)?;
+    Ok(AuthCode {
+        code_hash: row.get(0)?,
+        client_id: row.get(1)?,
+        redirect_uri: row.get(2)?,
+        scopes: serde_json::from_str(&scopes_json).unwrap_or_default(),
+        code_challenge: row.get(4)?,
+        created_at: row.get(5)?,
+        expires_at: row.get(6)?,
+        used_at: row.get(7)?,
     })
 }
 
