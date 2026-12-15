@@ -252,13 +252,25 @@ async fn token_de_api_passa_pela_mesma_regua() {
     let sem_escopo = api_token(&store, &["reactions:read"]);
     let addr = serve(store).await;
 
-    let ok = request(addr, "POST", "/probe/posts", Some(&bearer(&com_escopo.token))).await;
+    let ok = request(
+        addr,
+        "POST",
+        "/probe/posts",
+        Some(&bearer(&com_escopo.token)),
+    )
+    .await;
     assert_eq!(ok.status, 200, "{}", ok.body);
     let json = ok.json();
     assert_eq!(json["origin"], "api");
     assert!(json["client_id"].is_null(), "token de API não tem cliente");
 
-    let negado = request(addr, "POST", "/probe/posts", Some(&bearer(&sem_escopo.token))).await;
+    let negado = request(
+        addr,
+        "POST",
+        "/probe/posts",
+        Some(&bearer(&sem_escopo.token)),
+    )
+    .await;
     assert_eq!(negado.status, 403, "{}", negado.body);
     assert_eq!(negado.json()["error"], "insufficient_scope");
 }
@@ -275,7 +287,13 @@ async fn cada_escopo_canonico_guarda_a_sua_operacao() {
     let upload_em_posts = request(addr, "POST", "/probe/posts", Some(&bearer(&midia.token))).await;
     assert_eq!(upload_em_posts.status, 403, "{}", upload_em_posts.body);
 
-    let caixa = request(addr, "GET", "/probe/reactions", Some(&bearer(&reacoes.token))).await;
+    let caixa = request(
+        addr,
+        "GET",
+        "/probe/reactions",
+        Some(&bearer(&reacoes.token)),
+    )
+    .await;
     assert_eq!(caixa.status, 200, "{}", caixa.body);
     let caixa_em_midia = request(addr, "POST", "/probe/media", Some(&bearer(&reacoes.token))).await;
     assert_eq!(caixa_em_midia.status, 403, "{}", caixa_em_midia.body);
