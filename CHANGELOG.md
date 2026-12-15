@@ -123,6 +123,22 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   sempre), exigindo `post:write` como as ações; post excluído é
   erro nomeado, não representação — o tombstone é registro
   interno, e quem age sobre ele tem o `undelete`.
+- Micropub — reações próprias (#43, SPEC-019; PR empilhado sobre
+  o #42): o `POST /micropub` cria reply, like, repost e bookmark
+  a partir de `in-reply-to`, `like-of`, `repost-of` e
+  `bookmark-of` (form-encoded repetível e JSON), atrás da régua
+  `api_auth` com `post:write`. A propriedade de interação manda
+  no tipo e os alvos vão para o `InteractionContext` do
+  `EntryDraft` — a criação é a do miolo compartilhado
+  (`compose::create_entry`), com a validação do core (reply
+  exige alvo e corpo; like/repost/bookmark, só o alvo), URL
+  canônica na coleção do tipo (`/replies`, `/likes`, `/reposts`,
+  `/bookmarks`) e os efeitos do painel: webmention de saída para
+  cada alvo, Create/Like/Announce ActivityPub enfileirados para
+  as seguidoras — e bookmark sem federação, como o adapter já
+  decidia. Duas famílias de interação no mesmo pedido são
+  conflito `400 invalid_request` sem criar nada. O `q=config`
+  anuncia os quatro tipos em `post-types`.
 
 ## [0.1.0] — 2026-12-13
 

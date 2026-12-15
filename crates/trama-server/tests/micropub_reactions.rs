@@ -276,7 +276,11 @@ async fn reply_por_form_cria_entrada_canonica_e_enfileira_efeitos() {
 
     let page = get(addr, path_of(location)).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert!(page.body.contains("Resposta por form ao post"), "{}", page.body);
+    assert!(
+        page.body.contains("Resposta por form ao post"),
+        "{}",
+        page.body
+    );
     assert!(
         page.body.contains("u-in-reply-to"),
         "página sem o link de resposta: {}",
@@ -493,7 +497,9 @@ async fn bookmark_por_form_enfileira_webmention_mas_nao_federa() {
     assert_webmention_queued(&store, &entry.id, target);
     let queue = queue_of(&store, &entry.id);
     assert!(
-        !queue.iter().any(|item| item.protocol == Protocol::ActivityPub),
+        !queue
+            .iter()
+            .any(|item| item.protocol == Protocol::ActivityPub),
         "bookmark gerou item ActivityPub: {queue:?}"
     );
 }
@@ -616,7 +622,10 @@ async fn reply_sem_corpo_e_400_e_nao_cria() {
     let result = post_form(
         addr,
         Some(&bearer(&token)),
-        &[("h", "entry"), ("in-reply-to", "https://remote.example/posts/13")],
+        &[
+            ("h", "entry"),
+            ("in-reply-to", "https://remote.example/posts/13"),
+        ],
     )
     .await;
     assert_eq!(result.status, 400, "{}", result.body);

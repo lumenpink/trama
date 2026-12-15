@@ -216,12 +216,10 @@ impl InteractionInput {
                 };
                 Ok((entry_type, interaction))
             }
-            _ => Err(
-                "mais de uma propriedade de interação no mesmo pedido \
+            _ => Err("mais de uma propriedade de interação no mesmo pedido \
                  (in-reply-to, like-of, repost-of, bookmark-of): \
                  declare uma reação por vez"
-                    .to_string(),
-            ),
+                .to_string()),
         }
     }
 }
@@ -255,10 +253,9 @@ fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
         .filter(|photo| !photo.url.trim().is_empty())
         .map(PhotoInput::into_attachment)
         .collect();
-    let (entry_type, interaction) =
-        fields
-            .interaction
-            .into_draft(!attachments.is_empty(), title.is_some())?;
+    let (entry_type, interaction) = fields
+        .interaction
+        .into_draft(!attachments.is_empty(), title.is_some())?;
     let visibility = match fields.visibility.as_deref().map(str::trim) {
         Some(value) if !value.is_empty() => parse_visibility(value)?,
         _ => Visibility::Public,
@@ -324,15 +321,13 @@ fn draft_from_form(pairs: &[(String, String)]) -> Result<EntryDraft, String> {
             "in-reply-to" | "in-reply-to[]" => {
                 fields.interaction.declare(InteractionFamily::Reply, value)
             }
-            "like-of" | "like-of[]" => {
-                fields.interaction.declare(InteractionFamily::Like, value)
-            }
+            "like-of" | "like-of[]" => fields.interaction.declare(InteractionFamily::Like, value),
             "repost-of" | "repost-of[]" => {
                 fields.interaction.declare(InteractionFamily::Repost, value)
             }
-            "bookmark-of" | "bookmark-of[]" => {
-                fields.interaction.declare(InteractionFamily::Bookmark, value)
-            }
+            "bookmark-of" | "bookmark-of[]" => fields
+                .interaction
+                .declare(InteractionFamily::Bookmark, value),
             // `access_token` no corpo é a alternativa da spec ao
             // header; a régua da casa é header-only (SPEC-015) e o
             // campo é ignorado como qualquer outro desconhecido.
