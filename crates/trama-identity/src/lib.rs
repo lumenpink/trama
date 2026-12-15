@@ -44,6 +44,7 @@ mod password;
 mod secrets;
 mod session;
 mod setup;
+mod tenant;
 mod tokens;
 
 pub use authcodes::{
@@ -54,6 +55,7 @@ pub use keys::ApSigner;
 pub use password::{change_password, set_initial_password, verify_password};
 pub use session::SessionSigner;
 pub use setup::{rotate_ap_key, setup, IdentitySetup, RotationOutcome, SetupOutcome};
+pub use tenant::{create_tenant, resolve_tenant_dir, tenant_handle, CreatedTenant, TenantCreate};
 pub use tokens::{
     authenticate_api_token, create_api_token, create_indieauth_token, list_api_tokens,
     revoke_api_token, ApiTokenInfo, CreatedToken,

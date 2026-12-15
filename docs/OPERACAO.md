@@ -220,11 +220,12 @@ Regras do modo:
   no painel de cada domínio (`/admin/health`, com o `Host` dele).
 - `TRAMA_TENANT` não escolhe mais "o servido": nomeia o tenant
   dos **comandos de uma vez** (`--send-webmentions`,
-  `--deliver-ap`, `--process-*`, `--upload-media`) e do **laço
-  periódico** das filas. Com vários tenants e nenhuma escolha,
-  os comandos recusam listando os domínios, e o servidor sobe
-  com o laço periódico desligado (aviso na partida) — iterar os
-  tenants no laço é fatia própria do ADR-007 (#53).
+  `--deliver-ap`, `--process-*`, `--upload-media`). Com vários
+  tenants e nenhuma escolha, os comandos recusam listando os
+  domínios. O **laço periódico** das filas itera todos os
+  tenants da raiz, um de cada vez (#53), reusando as filas de
+  cada banco — `TRAMA_TENANT` não o restringe; um nome
+  explícito segue validado na partida.
 - Os modos são excludentes: `TRAMA_TENANTS_DIR` combinada com
   `TRAMA_DB` ou `TRAMA_SECRETS_DIR` é erro de configuração
   ambígua. `TRAMA_MEDIA_DIR` segue valendo como sobrescrita
@@ -233,8 +234,83 @@ Regras do modo:
 - Backup e migração, neste modo, são por pasta de tenant: os
   três itens da seção 5 moram juntos dentro dela.
 
-Uma instalação de um domínio só adota o layout sem migrar
-dados: criar a raiz, colocar a pasta do domínio dentro dela com
-`trama.db`, `media/` e `secrets/` nos lugares acima, escrever o
-`tenant.toml` com o handle da identidade e apontar
-`TRAMA_TENANTS_DIR`.
+### Criar e operar tenants pela CLI de identidade
+
+Tenant novo nasce pela CLI de identidade (SPEC-023), não à
+mão: `tenant-create` materializa a pasta no layout acima e
+roda o setup de identidade dentro dela — chaves, segredo de
+sessão, perfil com a base derivada do domínio
+(`https://<domínio>`) e a senha inicial de `TRAMA_PASSWORD`,
+pelo fluxo seguro de sempre (segredo nunca em argumento).
+
+```sh
+export TRAMA_TENANTS_DIR=/srv/trama/tenants
+export TRAMA_HANDLE=blau
+export TRAMA_DISPLAY_NAME="Blau"     # opcional
+export TRAMA_PASSWORD=...            # opcional; sem ela, a
+                                     # senha nasce depois pelo
+                                     # fluxo da seção 2
+trama-identity tenant-create blau.2lp.in
+```
+
+O `tenant.toml` criado já traz a trava `domain`. Criar um
+tenant cuja pasta já existe é recusa nomeada — a CLI não
+adota nem sobrescreve; domínio inválido idem, antes de tocar
+o disco.
+
+Os comandos de identidade de sempre (`setup`, `rotate-key`,
+`password-change`, `token-create`, `token-list`,
+`token-revoke`) operam **num tenant** quando a raiz está
+configurada: o escolhido por `TRAMA_TENANT` (ou `--tenant`,
+antes do comando), ou o único da raiz. Com vários e nenhuma
+escolha, a CLI recusa listando os domínios — operar no
+tenant errado é operar na pessoa errada. Cada comando abre
+só o banco e os segredos da pasta escolhida: token criado
+num tenant não existe nos outros.
+
+```sh
+export TRAMA_TENANTS_DIR=/srv/trama/tenants
+trama-identity --tenant blau.2lp.in token-create blau-cli post:write
+trama-identity --tenant trama.2lp.in token-list
+```
+
+No modo tenant, o `setup` deriva o handle do `tenant.toml` e
+a base do domínio quando `TRAMA_HANDLE`/`TRAMA_BASE_URL` não
+estão definidas (ambiente explícito sempre vence o derivado).
+Sem raiz configurada, a CLI é a histórica das seções 2 e 7.
+
+### Adotar o layout numa instalação de um domínio só
+
+Uma instalação de um domínio só (a forma das seções 2–3)
+adota o layout **sem migrar dados**: os arquivos que ela já
+tem são os arquivos do tenant — é mover, não converter. A
+execução numa instalação viva é ato de operação, com o
+processo parado:
+
+1. Parar o processo do Trama.
+2. Criar a raiz e a pasta do domínio dentro dela:
+   `mkdir -p /srv/trama/tenants/trama.2lp.in`.
+3. Mover o `trama.db`, a pasta `media/` e a pasta `secrets/`
+   atuais para dentro de `tenants/trama.2lp.in/`, nos lugares
+   do desenho acima.
+4. Escrever o `tenant.toml` da pasta com o `handle` da
+   identidade existente — e a trava `domain = "trama.2lp.in"`,
+   recomendada:
+
+   ```toml
+   handle = "lumen"
+   domain = "trama.2lp.in"
+   ```
+
+5. No serviço, apontar `TRAMA_TENANTS_DIR` para a raiz e
+   aposentar `TRAMA_DB`/`TRAMA_SECRETS_DIR` dele (os dois
+   juntos são configuração ambígua, e a partida recusa).
+6. Subir o processo: a descoberta valida o tenant na partida
+   — pasta incompleta ou `tenant.toml` divergente derruba a
+   subida com erro nomeado, sem servir nada.
+
+Conferência rápida pós-adoção: a home do domínio responde
+com o h-card de sempre, e `trama-identity token-list` (com
+`TRAMA_TENANTS_DIR` no ambiente) lista os tokens que já
+existiam — perfil, senha, tokens e mídia são os mesmos de
+antes da mudança, porque nenhum byte deles foi convertido.
