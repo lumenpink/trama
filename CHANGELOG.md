@@ -8,6 +8,19 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Resolução de tenant pelo domínio (#52, SPEC-021; segunda fatia
+  do ADR-007): com a raiz de tenants configurada, o processo serve
+  todos os domínios de uma vez e um middleware resolve cada
+  requisição pelo `Host` — painel, IndieAuth, Micropub,
+  Webmention, ActivityPub e mídia operam com o banco, os
+  segredos, as sessões e os tokens do tenant resolvido, e tudo
+  que deriva de base URL (canônicas, issuer, actor, WebFinger,
+  feeds, `Location` do Micropub) deriva dele. Domínio fora da
+  raiz é 404 nomeado, sem tenant padrão; `/healthz` é do processo
+  e responde com qualquer `Host`. Sem raiz, o comportamento é o
+  histórico (um tenant só, `Host` ignorado). `TRAMA_TENANT` passa
+  a nomear o tenant dos comandos de uma vez e do laço periódico;
+  a iteração do laço por todos os tenants é o #53.
 - Layout de tenants (#51, SPEC-020; primeira fatia do ADR-007):
   raiz configurável por `TRAMA_TENANTS_DIR`/`--tenants-dir`, com
   uma pasta por domínio (`tenant.toml`, `trama.db`, `media/`,
