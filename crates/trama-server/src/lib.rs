@@ -32,6 +32,16 @@
 //! a régua nasce provada por testes e carrega a autenticação da
 //! verificação, pronta para a primeira rota de API.
 //!
+//! Micropub (ticket #40, SPEC-016): a primeira rota de API com
+//! operação — `POST /micropub` cria note e article (form-encoded e
+//! JSON) atrás da régua com escopo `post:write`, e `GET
+//! /micropub?q=config` responde a configuração (sem
+//! `media-endpoint`, que é do #41). A home anuncia
+//! `rel="micropub"` no `Link` header e na tag `<link>`. A criação
+//! é do miolo compartilhado `compose::create_entry` — o mesmo do
+//! compositor do painel, extraído neste ticket: uma porta só muda
+//! a tradução do pedido e da resposta, nunca o caminho de criação.
+//!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
 //! genérico de post: tradução é só de borda, nos dois sentidos.
@@ -56,8 +66,10 @@ mod admin;
 mod ap_delivery;
 mod ap_inbox;
 mod api_auth;
+mod compose;
 mod fetch;
 mod indieauth;
+mod micropub;
 mod moderation;
 mod webmention;
 
@@ -256,6 +268,10 @@ fn router_full(
             trama_adapter_indieweb::TOKEN_ENDPOINT_PATH,
             get(indieauth::token_verify).post(indieauth::token_exchange),
         )
+        .route(
+            trama_adapter_indieweb::MICROPUB_ENDPOINT_PATH,
+            get(micropub::micropub_query).post(micropub::micropub_create),
+        )
         .route("/.well-known/webfinger", get(activitypub::webfinger))
         .route(
             "/.well-known/nodeinfo",
@@ -406,12 +422,14 @@ async fn home(State(state): State<Arc<AppState>>) -> Response {
     // Descoberta IndieAuth (#28): os endpoints de autorização e de
     // token entram como link-values no MESMO Link header do
     // webmention; as tags <link> equivalentes o adapter emite no HTML.
+    // Micropub (#40) entra no mesmo header combinado, da mesma fonte.
     let (link_name, webmention_value) = webmention_link_header(&profile);
     let link_header = (
         link_name,
         format!(
-            "{webmention_value}, {}",
-            indieauth::discovery_link_values(&profile)
+            "{webmention_value}, {}, <{}>; rel=\"micropub\"",
+            indieauth::discovery_link_values(&profile),
+            trama_adapter_indieweb::micropub_url(&profile.base_url)
         ),
     );
     (

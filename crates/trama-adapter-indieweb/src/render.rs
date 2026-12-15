@@ -88,6 +88,7 @@ fn page_shell(
     let base = profile.base_url.trim_end_matches('/');
     let authorization_endpoint = escape_attr(&crate::indieauth::authorization_endpoint_url(base));
     let token_endpoint = escape_attr(&crate::indieauth::token_endpoint_url(base));
+    let micropub_endpoint = escape_attr(&crate::micropub::micropub_url(base));
     format!(
         "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
@@ -97,6 +98,7 @@ fn page_shell(
          <link rel=\"webmention\" href=\"{base}/webmention\">\n\
          <link rel=\"authorization_endpoint\" href=\"{authorization_endpoint}\">\n\
          <link rel=\"token_endpoint\" href=\"{token_endpoint}\">\n\
+         <link rel=\"micropub\" href=\"{micropub_endpoint}\">\n\
          </head>\n<body>\n{body}</body>\n</html>\n",
         escape_text(title)
     )

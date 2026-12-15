@@ -17,16 +17,19 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::Deserialize;
-use trama_adapter_activitypub::{delete_activity, entry_activity, update_activity};
-use trama_adapter_indieweb::{entry_collection, JoajuRenderer, AUTHORIZATION_ENDPOINT_PATH};
+use trama_adapter_activitypub::delete_activity;
+use trama_adapter_indieweb::{entry_collection, AUTHORIZATION_ENDPOINT_PATH};
 use trama_core::{
     EntryType, EntryValidator, InteractionContext, MediaAttachment, MediaKind, Protocol,
     UniversalEntry, Visibility,
 };
 use trama_identity::{verify_password, SessionSigner};
-use trama_storage_sqlite::SqliteStore;
 
-use crate::{ap_profile_of, enqueue_entry_delivery, enqueue_outbound, AppState};
+use crate::compose::{
+    apply_draft, create_entry, enrich_local_media, hex, is_draft, is_live, mime_guess, now,
+    publish_effects, random_hex, slugify, unique_slug, CreateEntryError, EntryDraft,
+};
+use crate::{ap_profile_of, enqueue_entry_delivery, AppState};
 
 /// Sessão dura 24h; o prazo vai carimbado no próprio token HMAC.
 const SESSION_TTL_SECS: i64 = 24 * 3600;
@@ -72,20 +75,6 @@ fn now_unix() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
-}
-
-fn now() -> String {
-    trama_storage_sqlite::now_rfc3339()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn random_hex(prefix: &str) -> String {
-    let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
-    format!("{prefix}-{}", hex(&bytes))
 }
 
 /// Percent-encode para montar a URL de retorno do upload de mídia.
@@ -379,24 +368,6 @@ pub async fn logout(
 
 // ---- Painel e compositor --------------------------------------------------
 
-fn is_draft(entry: &UniversalEntry) -> bool {
-    entry
-        .extensions
-        .get("draft")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-}
-
-fn is_live(entry: &UniversalEntry) -> bool {
-    matches!(
-        entry.visibility,
-        Visibility::Public
-            | Visibility::Unlisted
-            | Visibility::FederatedOnly
-            | Visibility::Followers
-    )
-}
-
 pub async fn dashboard(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (admin, token) = match require_auth(&state, &headers) {
         Ok(pair) => pair,
@@ -613,60 +584,12 @@ pub async fn compose_page(
     entry_form(&admin, &token, "/admin/compose", &values, None, None)
 }
 
-fn slugify(text: &str) -> String {
-    let mut slug = String::new();
-    let mut last_dash = true;
-    for ch in text.chars().take(80) {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if !last_dash && !slug.is_empty() {
-            slug.push('-');
-            last_dash = true;
-        }
-    }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    if slug.is_empty() {
-        "post".to_string()
-    } else {
-        slug
-    }
-}
-
-fn unique_slug(store: &SqliteStore, base: &str, keep: Option<&str>) -> String {
-    let mut candidate = base.to_string();
-    let mut suffix = 2;
-    loop {
-        if Some(candidate.as_str()) == keep {
-            return candidate;
-        }
-        match store.entry_by_slug(&candidate) {
-            Ok(Some(_)) => {
-                candidate = format!("{base}-{suffix}");
-                suffix += 1;
-            }
-            _ => return candidate,
-        }
-    }
-}
-
-fn mime_guess(url: &str) -> &'static str {
-    let lower = url.to_ascii_lowercase();
-    if lower.ends_with(".png") {
-        "image/png"
-    } else if lower.ends_with(".webp") {
-        "image/webp"
-    } else if lower.ends_with(".gif") {
-        "image/gif"
-    } else {
-        "image/jpeg"
-    }
-}
-
-fn apply_form(entry: &mut UniversalEntry, form: &EntryForm) -> Result<(), String> {
-    entry.entry_type = match form.entry_type.as_str() {
+/// O formulário do compositor vira o rascunho neutro do miolo de
+/// criação (`compose::EntryDraft`): é a tradução da borda do
+/// painel, como o Micropub traduz a dele. Quem aplica o rascunho
+/// sobre a entrada é `compose::apply_draft`, um lugar só.
+fn draft_from_form(form: &EntryForm) -> Result<EntryDraft, String> {
+    let entry_type = match form.entry_type.as_str() {
         "note" => EntryType::Note,
         "article" => EntryType::Article,
         "photo" => EntryType::Photo,
@@ -676,33 +599,32 @@ fn apply_form(entry: &mut UniversalEntry, form: &EntryForm) -> Result<(), String
         "bookmark" => EntryType::Bookmark,
         other => return Err(format!("tipo fora da primeira fatia: {other}")),
     };
-    entry.title = Some(form.title.trim())
+    let title = Some(form.title.trim())
         .filter(|title| !title.is_empty())
         .map(str::to_string);
-    entry.summary = Some(form.summary.trim())
+    let summary = Some(form.summary.trim())
         .filter(|summary| !summary.is_empty())
         .map(str::to_string);
-    entry.body_markdown = form.body.clone();
-    entry.tags = form
+    let tags = form
         .tags
         .split(',')
         .map(|tag| tag.trim().to_string())
         .filter(|tag| !tag.is_empty())
         .collect();
-    entry.interaction = InteractionContext::default();
+    let mut interaction = InteractionContext::default();
     let target = form.target.trim();
     if !target.is_empty() {
-        match entry.entry_type {
-            EntryType::Reply => entry.interaction.in_reply_to = vec![target.to_string()],
-            EntryType::Like => entry.interaction.like_of = vec![target.to_string()],
-            EntryType::Repost => entry.interaction.repost_of = vec![target.to_string()],
-            EntryType::Bookmark => entry.interaction.bookmark_of = vec![target.to_string()],
-            _ => entry.interaction.in_reply_to = vec![target.to_string()],
+        match entry_type {
+            EntryType::Reply => interaction.in_reply_to = vec![target.to_string()],
+            EntryType::Like => interaction.like_of = vec![target.to_string()],
+            EntryType::Repost => interaction.repost_of = vec![target.to_string()],
+            EntryType::Bookmark => interaction.bookmark_of = vec![target.to_string()],
+            _ => interaction.in_reply_to = vec![target.to_string()],
         }
     }
-    entry.attachments = Vec::new();
-    if entry.entry_type == EntryType::Photo && !form.photo_url.trim().is_empty() {
-        entry.attachments.push(MediaAttachment {
+    let mut attachments = Vec::new();
+    if entry_type == EntryType::Photo && !form.photo_url.trim().is_empty() {
+        attachments.push(MediaAttachment {
             kind: MediaKind::Image,
             url: form.photo_url.trim().to_string(),
             mime_type: mime_guess(form.photo_url.trim()).to_string(),
@@ -716,70 +638,25 @@ fn apply_form(entry: &mut UniversalEntry, form: &EntryForm) -> Result<(), String
             blurhash: None,
         });
     }
-    if form.draft.is_some() {
-        entry.visibility = Visibility::Private;
-        entry
-            .extensions
-            .insert("draft".to_string(), serde_json::Value::Bool(true));
-    } else {
-        entry.visibility = match form.visibility.as_str() {
-            "unlisted" => Visibility::Unlisted,
-            "federated_only" => Visibility::FederatedOnly,
-            "followers" => Visibility::Followers,
-            "private" => Visibility::Private,
-            _ => Visibility::Public,
-        };
-        entry.extensions.remove("draft");
-    }
-    Ok(())
-}
-
-/// Anexo cuja URL é mídia local (`.../media/<arquivo>`): troca os
-/// metadados chutados pela URL (mime por extensão, sem dimensões nem
-/// hash) pelos reais do arquivo gravado, via `trama-media`. O alt é da
-/// operadora e fica. URL externa não é tocada.
-fn enrich_local_media(state: &AppState, entry: &mut UniversalEntry) {
-    let Some(media) = &state.media else {
-        return;
+    let visibility = match form.visibility.as_str() {
+        "unlisted" => Visibility::Unlisted,
+        "federated_only" => Visibility::FederatedOnly,
+        "followers" => Visibility::Followers,
+        "private" => Visibility::Private,
+        _ => Visibility::Public,
     };
-    for attachment in &mut entry.attachments {
-        let Some((_, file)) = attachment.url.rsplit_once("/media/") else {
-            continue;
-        };
-        if file.contains('/') {
-            continue;
-        }
-        if let Some(stored) = media.describe(file) {
-            attachment.mime_type = stored.mime_type.clone();
-            attachment.width = stored.width;
-            attachment.height = stored.height;
-            attachment.sha256 = Some(stored.sha256.clone());
-        }
-    }
-}
-
-/// Efeitos de publicação de uma entrada viva: webmention de saída e
-/// entrega ActivityPub (Create ou Update) pelas funções existentes.
-/// Rascunho e entrada privada não chamam isto — nada sai.
-fn publish_effects(state: &AppState, entry: &UniversalEntry, update: bool) {
-    let now = now();
-    let _ = enqueue_outbound(&state.store, entry, &now);
-    if let Some(profile) = ap_profile_of(&state.store) {
-        let activity = if update {
-            update_activity(&profile, entry, &JoajuRenderer)
-        } else {
-            entry_activity(&profile, entry, &JoajuRenderer)
-        };
-        if let Ok(Some(activity)) = activity {
-            let _ = enqueue_entry_delivery(&state.store, entry, &activity, &now);
-        }
-    }
-    if state.spawn_worker {
-        crate::spawn_queue_worker(state.store.clone(), state.fetcher.clone());
-        if let Some(signer) = &state.signer {
-            crate::spawn_ap_delivery(state.store.clone(), state.fetcher.clone(), signer.clone());
-        }
-    }
+    Ok(EntryDraft {
+        entry_type,
+        title,
+        summary,
+        body_markdown: form.body.clone(),
+        tags,
+        attachments,
+        interaction,
+        visibility,
+        draft: form.draft.is_some(),
+        published_at: None,
+    })
 }
 
 pub async fn compose_submit(
@@ -794,84 +671,47 @@ pub async fn compose_submit(
     if let Err(response) = check_csrf(&admin, &token, &form.csrf) {
         return response;
     }
-    let Some(profile) = state.store.actor_profile().ok().flatten() else {
+    if state.store.actor_profile().ok().flatten().is_none() {
         return unavailable();
+    }
+    // A criação é do miolo compartilhado (`compose::create_entry`,
+    // o mesmo do Micropub): o painel só traduz o formulário para o
+    // rascunho e o erro de volta para o formulário.
+    let draft = match draft_from_form(&form) {
+        Ok(draft) => draft,
+        Err(message) => {
+            let mut response = entry_form(
+                &admin,
+                &token,
+                "/admin/compose",
+                &form,
+                Some(&message),
+                None,
+            );
+            *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+            return response;
+        }
     };
-    let base = profile.base_url.trim_end_matches('/');
-    let seed = if !form.title.trim().is_empty() {
-        form.title.trim()
-    } else {
-        form.body.trim()
-    };
-    let slug = unique_slug(&state.store, &slugify(seed), None);
-    let mut entry = UniversalEntry {
-        id: random_hex("entrada"),
-        slug: slug.clone(),
-        canonical_url: String::new(),
-        entry_type: EntryType::Note,
-        visibility: Visibility::Public,
-        published_at: now(),
-        updated_at: None,
-        language: "pt-BR".to_string(),
-        title: None,
-        summary: None,
-        body_markdown: String::new(),
-        tags: Vec::new(),
-        wikilinks: Vec::new(),
-        attachments: Vec::new(),
-        interaction: InteractionContext::default(),
-        location: None,
-        metadata: Default::default(),
-        syndications: Vec::new(),
-        extensions: Default::default(),
-    };
-    if let Err(message) = apply_form(&mut entry, &form) {
-        let mut response = entry_form(
-            &admin,
-            &token,
-            "/admin/compose",
-            &form,
-            Some(&message),
-            None,
-        );
-        *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-        return response;
+    match create_entry(&state, draft) {
+        Ok(_) => Redirect::to("/admin").into_response(),
+        Err(error) => {
+            let status = match error {
+                CreateEntryError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                CreateEntryError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                CreateEntryError::NotConfigured => return unavailable(),
+            };
+            let mut response = entry_form(
+                &admin,
+                &token,
+                "/admin/compose",
+                &form,
+                Some(&error.to_string()),
+                None,
+            );
+            *response.status_mut() = status;
+            response
+        }
     }
-    enrich_local_media(&state, &mut entry);
-    entry.canonical_url = format!(
-        "{}/{}/{}",
-        base,
-        entry_collection(entry.entry_type),
-        entry.slug
-    );
-    if let Err(error) = EntryValidator::validate(&entry) {
-        let mut response = entry_form(
-            &admin,
-            &token,
-            "/admin/compose",
-            &form,
-            Some(&error.to_string()),
-            None,
-        );
-        *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-        return response;
-    }
-    if let Err(error) = state.store.save_entry(&entry) {
-        let mut response = entry_form(
-            &admin,
-            &token,
-            "/admin/compose",
-            &form,
-            Some(&error.to_string()),
-            None,
-        );
-        *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        return response;
-    }
-    if is_live(&entry) {
-        publish_effects(&state, &entry, false);
-    }
-    Redirect::to("/admin").into_response()
 }
 
 /// POST /admin/media/upload (#12, SPEC-010): recebe o arquivo do
@@ -1052,11 +892,16 @@ pub async fn edit_submit(
     };
     let was_live = is_live(&entry);
     let action = format!("/admin/entries/{}/edit", entry.slug);
-    if let Err(message) = apply_form(&mut entry, &form) {
-        let mut response = entry_form(&admin, &token, &action, &form, Some(&message), Some(&entry));
-        *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-        return response;
-    }
+    let draft = match draft_from_form(&form) {
+        Ok(draft) => draft,
+        Err(message) => {
+            let mut response =
+                entry_form(&admin, &token, &action, &form, Some(&message), Some(&entry));
+            *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+            return response;
+        }
+    };
+    apply_draft(&mut entry, draft);
     enrich_local_media(&state, &mut entry);
     // Slug e URL canônica são estáveis: editar não muda endereço.
     entry.slug = slug.clone();
