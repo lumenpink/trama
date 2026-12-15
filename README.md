@@ -47,7 +47,7 @@ entre duas instâncias, está em `docs/LAUDO-0.1.0.md`.
 
 ## Documentação
 
-- `docs/adr/` — decisões de arquitetura (ADR-001 a ADR-006). O ADR-002 está
+- `docs/adr/` — decisões de arquitetura (ADR-001 a ADR-007). O ADR-002 está
   parcialmente superseded pelo ADR-006 no que toca a deploy edge/Cloudflare.
 - `docs/spec/` — especificações do core, dos adapters e do cliente (SPEC-000 a
   SPEC-007), importadas do Google Drive em 2026-12-13 e a revisar contra as
