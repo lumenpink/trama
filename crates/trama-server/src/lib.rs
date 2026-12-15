@@ -101,6 +101,7 @@ mod micropub;
 mod moderation;
 pub mod tenant;
 mod webmention;
+mod workers;
 
 pub use admin::AdminState;
 pub use api_auth::{
@@ -134,6 +135,7 @@ pub use trama_reactions::{
     ReactionIngestor, ReplyEnqueue, ReplyRoute, UnifiedInbox,
 };
 pub use webmention::{enqueue_inbound, enqueue_outbound, process_due, Outcome, Reject};
+pub use workers::{process_queues_cycle, TenantFailure, TenantPass, TenantQueues};
 
 /// Estado compartilhado: o banco é a fonte da verdade.
 #[derive(Clone)]

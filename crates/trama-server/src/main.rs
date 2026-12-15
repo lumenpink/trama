@@ -12,8 +12,9 @@
 //! de tenants, o processo serve **todos** os domínios da raiz de
 //! uma vez, resolvendo cada requisição pelo `Host`.
 //! `TRAMA_TENANT`/`--tenant` deixa de escolher "o servido" e passa
-//! a nomear o tenant dos comandos de uma vez e do laço periódico
-//! (a iteração do laço por todos os tenants é o #53).
+//! a nomear só o tenant dos comandos de uma vez. O laço periódico
+//! das filas itera todos os tenants, um de cada vez (#53,
+//! SPEC-022), reusando as filas que já vivem no banco de cada um.
 //!
 //! Gatilhos de webmention enquanto o compositor (#11) não existe:
 //!
@@ -50,7 +51,8 @@ use trama_media::MediaStore;
 use trama_server::tenant::{discover_tenants, select_tenant, Tenant};
 use trama_server::{
     ap_profile_of, enqueue_entry_delivery, enqueue_outbound, process_ap_due, process_due,
-    router_with_media, router_with_tenants, AdminState, GuardedFetcher, TenantRuntime,
+    process_queues_cycle, router_with_media, router_with_tenants, AdminState, GuardedFetcher,
+    TenantQueues, TenantRuntime,
 };
 use trama_storage_sqlite::SqliteStore;
 
@@ -328,33 +330,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// de **todos** os tenants da raiz — banco, mídia e segredos de
 /// cada pasta — e serve o registro, resolvendo por `Host`.
 ///
-/// O laço periódico das filas segue de um tenant só: o escolhido
-/// por `TRAMA_TENANT`/`--tenant`, ou o único da raiz. Com vários
-/// tenants e nenhuma escolha, ele não sobe (aviso abaixo): iterar
-/// os tenants no laço é o #53, sem fila nova nem escalonador
-/// (ADR-007, decisão 7). Os workers disparados por requisição já
-/// nascem certos, porque recebem o estado do tenant resolvido.
-/// Escolha nomeando um tenant inexistente é erro nomeado, como
-/// na seleção da SPEC-020.
+/// O laço periódico das filas itera **todos** os tenants, um de
+/// cada vez (#53, SPEC-022), reusando as filas que já vivem no
+/// banco de cada um — sem fila nova nem escalonador (ADR-007,
+/// decisão 7). Falha na fila de um tenant é impressa com o
+/// domínio dele e não impede a passagem dos demais. Os workers
+/// disparados por requisição já nascem certos, porque recebem o
+/// estado do tenant resolvido.
+///
+/// `TRAMA_TENANT`/`--tenant` não escolhe mais quem o laço
+/// processa (são todos): um nome explícito segue validado na
+/// partida — tenant inexistente é erro nomeado, como na seleção
+/// da SPEC-020 — mas um nome válido não restringe o laço.
 async fn serve_tenants(
     tenants: Vec<Tenant>,
     selected: Option<&str>,
     bind: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let worker_domain = match select_tenant(&tenants, selected) {
-        Ok(tenant) => Some(tenant.domain().to_string()),
-        Err(error) if selected.is_some() => return Err(error.to_string().into()),
-        Err(error) => {
-            eprintln!(
-                "aviso: laço periódico das filas desligado ({error}); \
-                 a iteração dos tenants no laço é o #53"
-            );
-            None
-        }
-    };
+    if selected.is_some() {
+        select_tenant(&tenants, selected).map_err(|error| error.to_string())?;
+    }
     let fetcher = GuardedFetcher::new();
     let mut runtimes = Vec::with_capacity(tenants.len());
-    let mut worker_parts: Option<(SqliteStore, Option<ApSigner>)> = None;
+    let mut worker_queues = Vec::with_capacity(tenants.len());
     for tenant in &tenants {
         let store = tenant.open_store().map_err(|error| error.to_string())?;
         let secrets_dir = tenant.secrets_dir();
@@ -372,9 +370,11 @@ async fn serve_tenants(
                 None
             }
         };
-        if worker_domain.as_deref() == Some(tenant.domain()) {
-            worker_parts = Some((store.clone(), signer.clone()));
-        }
+        worker_queues.push(TenantQueues {
+            domain: tenant.domain().to_string(),
+            store: store.clone(),
+            signer: signer.clone(),
+        });
         runtimes.push(TenantRuntime {
             domain: tenant.domain().to_string(),
             store,
@@ -383,22 +383,21 @@ async fn serve_tenants(
             media: Some(tenant.media_store()),
         });
     }
-    if let Some((store, signer)) = worker_parts {
+    // Laço periódico das filas (#53): um ciclo itera os tenants
+    // em sequência; a falha de um é registrada com o domínio e o
+    // ciclo dos demais segue, a cada 30s como sempre.
+    {
         let fetcher = fetcher.clone();
         tokio::spawn(async move {
             loop {
                 let now = trama_storage_sqlite::now_rfc3339();
-                process_due(&store, &fetcher, &now, now_unix(), "webmention-worker").await;
-                if let Some(signer) = &signer {
-                    process_ap_due(
-                        &store,
-                        &fetcher,
-                        Some(signer),
-                        &now,
-                        now_unix(),
-                        "ap-worker",
-                    )
-                    .await;
+                let results =
+                    process_queues_cycle(&worker_queues, &fetcher, &now, now_unix()).await;
+                for failure in results.iter().filter_map(|result| result.as_ref().err()) {
+                    eprintln!(
+                        "aviso: laço das filas não processou o tenant {} ({})",
+                        failure.domain, failure.error
+                    );
                 }
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
