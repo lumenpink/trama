@@ -8,6 +8,11 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- ADR-007 (#50): multiusuário por domínio — um processo serve N
+  domínios, com um banco SQLite e uma pasta por tenant (espírito
+  maildir, unidade portável), resolução de tenant pelo Host,
+  implantação padrão em condomínio e fronteira anti-overengineering
+  (sem filas novas). Desdobramento nos tickets #51 a #54.
 - IndieAuth — descoberta e metadata (#28, SPEC-012): a home anuncia
   `authorization_endpoint` (`/auth/authorize`) e `token_endpoint`
   (`/auth/token`) no `Link` header e nas tags `<link>`, e
