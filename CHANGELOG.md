@@ -21,6 +21,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   histórico (um tenant só, `Host` ignorado). `TRAMA_TENANT` passa
   a nomear o tenant dos comandos de uma vez e do laço periódico;
   a iteração do laço por todos os tenants é o #53.
+- Resolução de tenant pelo domínio aprovada com a pilha do
+  condomínio em 2026-12-15.
 - Layout de tenants (#51, SPEC-020; primeira fatia do ADR-007):
   raiz configurável por `TRAMA_TENANTS_DIR`/`--tenants-dir`, com
   uma pasta por domínio (`tenant.toml`, `trama.db`, `media/`,
