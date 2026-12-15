@@ -138,12 +138,28 @@ async fn tenant_criado_e_servido_com_hcard_e_ator_proprios() {
     let home_alfa = get(addr, ALFA, "/").await;
     assert_eq!(home_alfa.status, 200, "{}", home_alfa.body);
     assert!(home_alfa.body.contains("h-card"), "{}", home_alfa.body);
-    assert!(home_alfa.body.contains("Casa da Alfa"), "{}", home_alfa.body);
-    assert!(!home_alfa.body.contains("Casa da Beta"), "{}", home_alfa.body);
+    assert!(
+        home_alfa.body.contains("Casa da Alfa"),
+        "{}",
+        home_alfa.body
+    );
+    assert!(
+        !home_alfa.body.contains("Casa da Beta"),
+        "{}",
+        home_alfa.body
+    );
     let home_beta = get(addr, BETA, "/").await;
     assert_eq!(home_beta.status, 200, "{}", home_beta.body);
-    assert!(home_beta.body.contains("Casa da Beta"), "{}", home_beta.body);
-    assert!(!home_beta.body.contains("Casa da Alfa"), "{}", home_beta.body);
+    assert!(
+        home_beta.body.contains("Casa da Beta"),
+        "{}",
+        home_beta.body
+    );
+    assert!(
+        !home_beta.body.contains("Casa da Alfa"),
+        "{}",
+        home_beta.body
+    );
 
     // Ator: id, handle e chave são os do tenant — e as chaves
     // dos dois são pares diferentes.
@@ -163,8 +179,7 @@ async fn tenant_criado_e_servido_com_hcard_e_ator_proprios() {
     assert_eq!(doc_beta["id"], "https://beta.example/ap/actor");
     assert_eq!(doc_beta["preferredUsername"], "beta");
     assert_ne!(
-        doc_beta["publicKey"]["publicKeyPem"],
-        doc["publicKey"]["publicKeyPem"],
+        doc_beta["publicKey"]["publicKeyPem"], doc["publicKey"]["publicKeyPem"],
         "cada tenant tem o próprio par de chaves"
     );
 }

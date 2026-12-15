@@ -36,11 +36,8 @@ const TRAMA_VARS: [&str; 10] = [
 ];
 
 fn temp_root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "trama-tenant-cli-{}-{}",
-        name,
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("trama-tenant-cli-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -194,7 +191,13 @@ fn tokens_nao_vazam_entre_tenants() {
     let tenants_dir = root.to_str().unwrap();
 
     let created = cli(
-        &["--tenant", "alfa.example", "token-create", "cli-teste", "post:write"],
+        &[
+            "--tenant",
+            "alfa.example",
+            "token-create",
+            "cli-teste",
+            "post:write",
+        ],
         &[("TRAMA_TENANTS_DIR", tenants_dir)],
     );
     assert!(created.status.success(), "{}", stderr(&created));
@@ -212,8 +215,16 @@ fn tokens_nao_vazam_entre_tenants() {
         &[("TRAMA_TENANTS_DIR", tenants_dir)],
     );
     assert!(list_alfa.status.success(), "{}", stderr(&list_alfa));
-    assert!(stdout(&list_alfa).contains("cli-teste"), "{}", stdout(&list_alfa));
-    assert!(stdout(&list_alfa).contains("ativo"), "{}", stdout(&list_alfa));
+    assert!(
+        stdout(&list_alfa).contains("cli-teste"),
+        "{}",
+        stdout(&list_alfa)
+    );
+    assert!(
+        stdout(&list_alfa).contains("ativo"),
+        "{}",
+        stdout(&list_alfa)
+    );
 
     // A beta não enxerga o token da alfa…
     let list_beta = cli(
@@ -242,7 +253,11 @@ fn tokens_nao_vazam_entre_tenants() {
         &["--tenant", "alfa.example", "token-list"],
         &[("TRAMA_TENANTS_DIR", tenants_dir)],
     );
-    assert!(stdout(&list_alfa).contains("ativo"), "{}", stdout(&list_alfa));
+    assert!(
+        stdout(&list_alfa).contains("ativo"),
+        "{}",
+        stdout(&list_alfa)
+    );
     assert!(
         !stdout(&list_alfa).contains("REVOGADO"),
         "a revogação na beta não pode tocar o token da alfa: {}",
@@ -270,8 +285,14 @@ fn tenant_inexistente_e_selecao_ambigua_sao_erros_nomeados() {
     assert!(!out.status.success());
     let err = stderr(&out);
     assert!(err.contains("fantasma.example"), "{err}");
-    assert!(err.contains("alfa.example"), "devia listar os tenants: {err}");
-    assert!(err.contains("beta.example"), "devia listar os tenants: {err}");
+    assert!(
+        err.contains("alfa.example"),
+        "devia listar os tenants: {err}"
+    );
+    assert!(
+        err.contains("beta.example"),
+        "devia listar os tenants: {err}"
+    );
 
     // Vários tenants e nenhuma escolha: recusa nomeando todos —
     // operar “no primeiro” seria operar na pessoa errada.
@@ -290,7 +311,11 @@ fn tenant_inexistente_e_selecao_ambigua_sao_erros_nomeados() {
         ],
     );
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("fantasma.example"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("fantasma.example"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
@@ -308,11 +333,7 @@ fn desencontros_de_configuracao_sao_erros_nomeados() {
         ],
     );
     assert!(!out.status.success());
-    assert!(
-        stderr(&out).contains("TRAMA_TENANT"),
-        "{}",
-        stderr(&out)
-    );
+    assert!(stderr(&out).contains("TRAMA_TENANT"), "{}", stderr(&out));
 
     // Raiz de tenants combinada com os caminhos de um domínio só.
     let out = cli(

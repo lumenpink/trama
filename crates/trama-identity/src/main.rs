@@ -96,7 +96,8 @@ fn run() -> Result<(), String> {
     // só é configuração ambígua — erro nomeado, nunca
     // precedência silenciosa (o mesmo desencontro do servidor).
     if tenants_dir.is_some()
-        && (std::env::var_os("TRAMA_DB").is_some() || std::env::var_os("TRAMA_SECRETS_DIR").is_some())
+        && (std::env::var_os("TRAMA_DB").is_some()
+            || std::env::var_os("TRAMA_SECRETS_DIR").is_some())
     {
         return Err("configuração ambígua: TRAMA_TENANTS_DIR não combina com \
                     TRAMA_DB nem TRAMA_SECRETS_DIR"
@@ -108,9 +109,7 @@ fn run() -> Result<(), String> {
             "tenant-create exige TRAMA_TENANTS_DIR ou --tenants-dir \
              (criar tenant é ato do modo condomínio)",
         )?;
-        let domain = args
-            .get(1)
-            .ok_or("uso: tenant-create <domínio>")?;
+        let domain = args.get(1).ok_or("uso: tenant-create <domínio>")?;
         let created = create_tenant(
             &root,
             domain,
@@ -138,8 +137,8 @@ fn run() -> Result<(), String> {
     // domínio só.
     let target = match &tenants_dir {
         Some(root) => {
-            let dir = resolve_tenant_dir(root, tenant_name.as_deref())
-                .map_err(|err| err.to_string())?;
+            let dir =
+                resolve_tenant_dir(root, tenant_name.as_deref()).map_err(|err| err.to_string())?;
             let domain = dir
                 .file_name()
                 .and_then(|name| name.to_str())

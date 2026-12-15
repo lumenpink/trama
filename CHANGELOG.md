@@ -8,6 +8,23 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Criar e operar tenants pela CLI de identidade (#54,
+  SPEC-023; quarta fatia do ADR-007): a CLI `trama-identity`
+  ganha o comando `tenant-create <domínio>`, que materializa a
+  pasta do tenant no layout da SPEC-020 (`tenant.toml` com a
+  trava de domínio, banco migrado, `media/`, `secrets/` 0700)
+  e roda o **setup de identidade existente** dentro dela —
+  chaves, perfil com a base derivada do domínio e senha
+  inicial pelo fluxo seguro de sempre. Os comandos existentes
+  (setup, rotate-key, password-change, token-*) passam a
+  mirar o tenant escolhido por `TRAMA_TENANT`/`--tenant`
+  quando `TRAMA_TENANTS_DIR` está configurada, com os erros
+  nomeados de sempre (tenant inexistente listando os
+  disponíveis, seleção ambígua, raiz combinada com
+  `TRAMA_DB`/`TRAMA_SECRETS_DIR`); sem raiz, a CLI é a
+  histórica. O OPERACAO documenta o caminho de adoção do
+  layout pela instância de um domínio só — mover os arquivos
+  para `tenants/<domínio>/`, sem converter nada.
 - Laços de fundo iterando os tenants (#53, SPEC-022; terceira
   fatia do ADR-007): no modo condomínio, o laço periódico das
   filas (webmention de entrada e saída, entrega ActivityPub)
