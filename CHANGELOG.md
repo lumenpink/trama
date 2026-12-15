@@ -87,6 +87,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   mesma fila de sindicação/federação para as duas portas — o
   painel passa a criar pelo mesmo caminho, sem mudar de
   comportamento.
+- Endpoint Micropub, descoberta e criação aprovados com a pilha
+  Micropub em 2026-12-15.
 - Micropub — endpoint de mídia e posts com foto (#41, SPEC-017;
   PR empilhado sobre o #40): `POST /micropub/media` recebe o
   arquivo no campo `file`, atrás da régua `api_auth` com escopo
