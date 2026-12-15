@@ -82,6 +82,24 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   mesma fila de sindicação/federação para as duas portas — o
   painel passa a criar pelo mesmo caminho, sem mudar de
   comportamento.
+- Micropub — endpoint de mídia e posts com foto (#41, SPEC-017;
+  PR empilhado sobre o #40): `POST /micropub/media` recebe o
+  arquivo no campo `file`, atrás da régua `api_auth` com escopo
+  `media:upload` (sem token 401, sem escopo 403), e grava pelo
+  mesmo pipeline da `trama-media` do upload do painel (tipo da
+  assinatura, imagem re-encodada sem EXIF, nome por hash),
+  respondendo `201` com `Location` da URL pública da mídia;
+  recusa do pipeline (SVG, tipo não suportado, acima do teto)
+  volta `400 invalid_request` com a mensagem legível dele. O
+  caminho (`/micropub/media`) nasce na mesma fonte única do
+  adapter. `GET /micropub?q=config` anuncia o `media-endpoint`
+  só quando a instância tem mídia local configurada e perfil —
+  e a lista de tipos ganha `photo`. Na criação, `photo` (form:
+  `photo`/`photo[]` + `photo_alt`; JSON: URL ou objeto
+  `{value, alt}`) faz a entrada `photo` pelo mesmo
+  `compose::create_entry` das fotos do painel, com o alt por
+  imagem barrado pelo validador do core quando falta (`400`,
+  nada criado).
 
 ## [0.1.0] — 2026-12-13
 
