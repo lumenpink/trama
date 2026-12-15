@@ -107,6 +107,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `compose::create_entry` das fotos do painel, com o alt por
   imagem barrado pelo validador do core quando falta (`400`,
   nada criado).
+- Endpoint de mídia Micropub e posts com foto aprovados com a
+  pilha Micropub em 2026-12-15.
 
 ## [0.1.0] — 2026-12-13
 
