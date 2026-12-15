@@ -29,6 +29,9 @@ axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Layout de tenants (#51, SPEC-020): o `tenant.toml` de cada domínio
+# é lido com parser de verdade (parse, don't validate).
+toml = "0.8"
 # Fetch de webmention com conexão pinada no IP validado (anti-SSRF).
 # rustls puro, sem OpenSSL nativo; proxy de ambiente é desligado no código.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }

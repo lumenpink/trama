@@ -1,6 +1,14 @@
 //! Binário do servidor: `TRAMA_DB` aponta o banco, `TRAMA_BIND` o endereço
 //! (padrão `127.0.0.1:3000`). Argumentos `--db` e `--bind` têm precedência.
 //!
+//! Layout de tenants (#51, SPEC-020): com `TRAMA_TENANTS_DIR` (ou
+//! `--tenants-dir`), os caminhos nascem da pasta do tenant servido
+//! — `<raiz>/<domínio>/` com `trama.db`, `media/` e `secrets/` —
+//! escolhido por `TRAMA_TENANT`/`--tenant` ou por ser o único da
+//! raiz; todos os tenants são validados na partida, com erro
+//! nomeado. Raiz de tenants não combina com `TRAMA_DB`/
+//! `TRAMA_SECRETS_DIR` na mesma partida (configuração ambígua).
+//!
 //! Gatilhos de webmention enquanto o compositor (#11) não existe:
 //!
 //! - `--send-webmentions <slug>`: enfileira a saída da entrada e processa a
@@ -33,6 +41,7 @@ use trama_adapter_activitypub::entry_activity;
 use trama_adapter_indieweb::JoajuRenderer;
 use trama_identity::{ApSigner, SessionSigner};
 use trama_media::MediaStore;
+use trama_server::tenant::{discover_tenants, select_tenant};
 use trama_server::{
     ap_profile_of, enqueue_entry_delivery, enqueue_outbound, process_ap_due, process_due,
     router_with_media, GuardedFetcher,
@@ -69,6 +78,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bind = std::env::var("TRAMA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_string());
     let mut secrets_dir = std::env::var("TRAMA_SECRETS_DIR").map(PathBuf::from).ok();
     let mut media_dir = std::env::var("TRAMA_MEDIA_DIR").map(PathBuf::from).ok();
+    let mut tenants_dir = std::env::var("TRAMA_TENANTS_DIR").map(PathBuf::from).ok();
+    let mut tenant_name = std::env::var("TRAMA_TENANT").ok();
     let mut upload_media: Option<PathBuf> = None;
     let mut upload_alt: Option<String> = None;
     let mut send_slug: Option<String> = None;
@@ -86,6 +97,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--secrets-dir" => secrets_dir = iter.next().map(PathBuf::from),
             "--media-dir" => media_dir = iter.next().map(PathBuf::from),
+            "--tenants-dir" => tenants_dir = iter.next().map(PathBuf::from),
+            "--tenant" => {
+                tenant_name = iter.next().cloned();
+                if tenant_name.is_none() {
+                    return Err("--tenant pede o domínio do tenant".into());
+                }
+            }
             "--upload-media" => {
                 upload_media = iter.next().map(PathBuf::from);
                 if upload_media.is_none() {
@@ -110,7 +128,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             other => return Err(format!("argumento desconhecido: {other}").into()),
         }
     }
-    let db = db.ok_or("defina TRAMA_DB ou passe --db <caminho>")?;
+    // De onde nascem banco, segredos e mídia: da pasta do tenant
+    // servido, quando a raiz de tenants está configurada (SPEC-020);
+    // das variáveis de sempre, no modo de um domínio só. Os dois
+    // modos na mesma partida são configuração ambígua — erro
+    // nomeado, nunca precedência silenciosa.
+    let (db, secrets_dir) = match &tenants_dir {
+        Some(root) => {
+            if db.is_some() || secrets_dir.is_some() {
+                return Err("configuração ambígua: TRAMA_TENANTS_DIR não combina com \
+                            TRAMA_DB/--db nem TRAMA_SECRETS_DIR/--secrets-dir"
+                    .into());
+            }
+            let tenants = discover_tenants(root)?;
+            let tenant = select_tenant(&tenants, tenant_name.as_deref())?;
+            println!(
+                "tenant servido: {} ({})",
+                tenant.domain(),
+                tenant.root().display()
+            );
+            if media_dir.is_none() {
+                media_dir = Some(tenant.media_dir());
+            }
+            (tenant.db_path(), Some(tenant.secrets_dir()))
+        }
+        None => {
+            if tenant_name.is_some() {
+                return Err("TRAMA_TENANT/--tenant exige TRAMA_TENANTS_DIR/--tenants-dir".into());
+            }
+            (
+                db.ok_or("defina TRAMA_DB ou passe --db <caminho>")?,
+                secrets_dir,
+            )
+        }
+    };
     // Mídia ao lado do banco (ADR-006): padrão `media/` junto do arquivo
     // do banco; TRAMA_MEDIA_DIR/--media-dir sobrescreve.
     let media_dir = media_dir.unwrap_or_else(|| {

@@ -71,6 +71,15 @@
 //! tipo real, cache imutável, sem listagem), e `POST /admin/media/upload`
 //! recebe o upload do compositor — o pipeline (tipo detectado do
 //! conteúdo, imagem re-encodada sem EXIF, variantes) é da `trama-media`.
+//!
+//! Layout de tenants (ticket #51, SPEC-020, ADR-007): o módulo
+//! `tenant` descobre os domínios de uma raiz (`TRAMA_TENANTS_DIR`)
+//! — uma pasta por domínio com `tenant.toml`, `trama.db`, `media/`
+//! e `secrets/` — validando todos com fail-fast nomeado na partida,
+//! e endereça os componentes de cada um (store, mídia, segredos).
+//! O processo segue servindo um tenant só (o do layout, quando a
+//! raiz está configurada; o das variáveis de sempre, quando não);
+//! a resolução por Host é o #52 e nenhuma rota muda aqui.
 
 mod activitypub;
 mod admin;
@@ -82,6 +91,7 @@ mod fetch;
 mod indieauth;
 mod micropub;
 mod moderation;
+pub mod tenant;
 mod webmention;
 
 pub use admin::AdminState;

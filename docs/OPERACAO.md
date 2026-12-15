@@ -174,3 +174,54 @@ https://indielogin.com com o domínio da instância (o fluxo de
 identidade acima) e rodar os Receiver Tests do
 https://webmention.rocks (R1: aceitar webmention válida com 202;
 R2: inválidas com 400), anotando o resultado no ticket.
+
+## 8. Raiz de tenants: um domínio por pasta (ADR-007)
+
+Além do modo das seções 2–3 (um domínio, caminhos por
+`TRAMA_DB`/`TRAMA_SECRETS_DIR`), o servidor sobe a partir de uma
+**raiz de tenants** (SPEC-020): uma pasta por domínio, e a pasta
+é a unidade portável da pessoa — copiar a pasta é migrar o
+domínio inteiro.
+
+```text
+/srv/trama/tenants/
+  trama.2lp.in/
+    tenant.toml   (handle = "lumen"; display_name e domain opcionais)
+    trama.db
+    media/
+    secrets/
+```
+
+```sh
+export TRAMA_TENANTS_DIR=/srv/trama/tenants
+export TRAMA_TENANT=trama.2lp.in   # só é preciso com mais de um tenant
+trama-server
+```
+
+Regras do modo:
+
+- O nome da pasta **é** o domínio. O `tenant.toml` pede só o
+  `handle`; `display_name` é opcional e `domain`, se declarado,
+  tem de ser igual ao nome da pasta (trava contra cópia de pasta
+  esquecida). Campo desconhecido no `tenant.toml` é erro.
+- Na partida, **todos** os tenants da raiz são validados: pasta
+  incompleta ou inválida (sem `tenant.toml`, sem `trama.db`, sem
+  `media/` ou `secrets/`, handle vazio, nome que não é domínio)
+  derruba a partida com erro que nomeia a pasta e o problema.
+  Nada é ignorado em silêncio.
+- Sem `TRAMA_TENANT`, o tenant servido é o único da raiz; com
+  mais de um e nenhuma escolha, a partida recusa listando os
+  domínios. (Servir vários domínios no mesmo processo, resolvendo
+  por requisição, é a fatia seguinte do ADR-007.)
+- Os modos são excludentes: `TRAMA_TENANTS_DIR` combinada com
+  `TRAMA_DB` ou `TRAMA_SECRETS_DIR` é erro de configuração
+  ambígua. `TRAMA_MEDIA_DIR` segue valendo como sobrescrita
+  pontual da mídia nos dois modos.
+- Backup e migração, neste modo, são por pasta de tenant: os
+  três itens da seção 5 moram juntos dentro dela.
+
+Uma instalação de um domínio só adota o layout sem migrar
+dados: criar a raiz, colocar a pasta do domínio dentro dela com
+`trama.db`, `media/` e `secrets/` nos lugares acima, escrever o
+`tenant.toml` com o handle da identidade e apontar
+`TRAMA_TENANTS_DIR`.

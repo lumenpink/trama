@@ -127,7 +127,7 @@ fn descobre_dois_tenants_e_isola_os_componentes() {
 fn arquivo_solto_na_raiz_nao_e_tenant() {
     let root = temp_root("arquivo-solto");
     make_tenant(&root, "casa.example", "casa");
-    std::fs::write(root.join("LEIA-ME.txt"), b"não sou um tenant").unwrap();
+    std::fs::write(root.join("LEIA-ME.txt"), "não sou um tenant").unwrap();
 
     let tenants = discover_tenants(&root).unwrap();
     assert_eq!(tenants.len(), 1);
