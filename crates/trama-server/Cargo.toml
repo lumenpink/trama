@@ -50,3 +50,7 @@ sha2 = "0.10"
 # Gerar imagens de fixture nos testes de mídia (#12).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rand = "0.8"
+# Sabotagem da fila no teste de falha do laço multi-tenant (#53):
+# derrubar a tabela por uma segunda conexão ao mesmo arquivo,
+# como um banco corrompido faria.
+rusqlite = { version = "0.37", features = ["bundled"] }
