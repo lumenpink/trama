@@ -17,10 +17,17 @@
 //! anuncia o `media-endpoint` quando a instância tem mídia
 //! configurada: anunciar endpoint que responde 503 mentiria.
 //!
-//! Consultas nesta fatia: só `q=config`. Update/delete e
-//! `q=source` são do #42; criar interações (reply/like/repost/
-//! bookmark), do #43 — o que não é desta fatia é recusado com
-//! erro nomeado, nunca fingido.
+//! Update, delete/undelete e `q=source` (ticket #42, SPEC-018):
+//! o `POST /micropub` despacha por `action` — sem `action` é
+//! criação; com, é gestão do post identificado pela URL
+//! canônica. Editar cai no mesmo `apply_draft` da edição do
+//! painel, excluir no mesmo caminho do Delete AP + soft delete
+//! (`compose::soft_delete_entry`), restaurar no espelho do
+//! storage (`restore_entry`). O `q=source` devolve a
+//! representação de origem do post vivo, atrás de `post:write`.
+//! Criar interações (reply/like/repost/bookmark) é do #43 — o
+//! que não é desta casa é recusado com erro nomeado, nunca
+//! fingido.
 
 use std::sync::Arc;
 
@@ -29,11 +36,16 @@ use axum::extract::{Multipart, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
-use trama_core::{EntryType, MediaAttachment, MediaKind, Visibility};
+use trama_core::{EntryType, EntryValidator, MediaAttachment, MediaKind, UniversalEntry, Visibility};
 use trama_media::MediaError;
 
-use crate::api_auth::{authenticate_bearer, authorize_api, SCOPE_MEDIA_UPLOAD, SCOPE_POST_WRITE};
-use crate::compose::{create_entry, mime_guess, CreateEntryError, EntryDraft};
+use crate::api_auth::{
+    authenticate_bearer, authorize_api, require_scope, SCOPE_MEDIA_UPLOAD, SCOPE_POST_WRITE,
+};
+use crate::compose::{
+    apply_draft, create_entry, enrich_local_media, is_draft, is_live, mime_guess, now,
+    publish_effects, soft_delete_entry, CreateEntryError, EntryDraft,
+};
 use crate::AppState;
 
 /// Erro no formato Micropub/OAuth: `error` nomeado e
@@ -165,20 +177,27 @@ fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
     })
 }
 
+/// Os pares de um corpo form-encoded, na ordem do pedido. O
+/// parsing é por pares porque a spec usa chaves repetidas e com
+/// colchetes, que o `Form` do axum não coleta em lista.
+fn form_pairs(body: &[u8]) -> Vec<(String, String)> {
+    url::form_urlencoded::parse(body)
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect()
+}
+
 /// Form-encoded: `h=entry`, `name`, `content`, `category[]`
 /// repetido (e `category` repetido, que clientes simples também
 /// mandam), `published`, `visibility`, `photo`/`photo[]` com a
 /// URL de cada foto e `photo_alt` com o alt de cada uma, na mesma
-/// ordem. O parsing é por pares porque a spec usa chaves
-/// repetidas e com colchetes, que o `Form` do axum não coleta
-/// em lista.
-fn draft_from_form(body: &[u8]) -> Result<EntryDraft, String> {
+/// ordem.
+fn draft_from_form(pairs: &[(String, String)]) -> Result<EntryDraft, String> {
     let mut fields = MicropubFields::default();
     let mut h: Option<String> = None;
     let mut photo_urls: Vec<String> = Vec::new();
     let mut photo_alts: Vec<String> = Vec::new();
-    for (key, value) in url::form_urlencoded::parse(body) {
-        let value = value.into_owned();
+    for (key, value) in pairs {
+        let value = value.clone();
         match key.as_ref() {
             "h" => h = Some(value),
             "name" => fields.name = Some(value),
@@ -270,18 +289,12 @@ fn photo_from_json(value: &serde_json::Value) -> Option<PhotoInput> {
 }
 
 /// JSON Micropub: `{"type": ["h-entry"], "properties": {...}}`.
-/// `action` é update/delete — fatia do #42, recusada pelo nome.
-fn draft_from_json(body: &[u8]) -> Result<EntryDraft, String> {
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|_| "corpo JSON inválido".to_string())?;
+/// Quem chama já despachou o `action` (update/delete/undelete,
+/// #42): este caminho é só criação, e `action` não chega aqui.
+fn draft_from_json(value: &serde_json::Value) -> Result<EntryDraft, String> {
     let object = value
         .as_object()
         .ok_or_else(|| "corpo JSON precisa ser um objeto".to_string())?;
-    if object.contains_key("action") {
-        return Err(
-            "action (update/delete) ainda não é suportada; é a fatia do ticket #42".to_string(),
-        );
-    }
     let is_entry = match object.get("type") {
         Some(serde_json::Value::Array(types)) => {
             types.iter().any(|kind| kind.as_str() == Some("h-entry"))
@@ -315,30 +328,15 @@ fn draft_from_json(body: &[u8]) -> Result<EntryDraft, String> {
     fields_to_draft(fields)
 }
 
-/// POST /micropub: cria note/article. A régua roda antes do
-/// parsing — sem token válido nem o corpo é lido como pedido.
-pub async fn micropub_create(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Err(response) = authorize_api(&state, &headers, SCOPE_POST_WRITE) {
-        return response;
-    }
-    let is_json = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.contains("application/json"));
-    let draft = if is_json {
-        draft_from_json(&body)
-    } else {
-        draft_from_form(&body)
-    };
+/// A criação a partir do rascunho já traduzido, qualquer que
+/// seja o formato de entrada: `201` com `Location` na URL
+/// canônica, ou o erro nomeado correspondente.
+fn micropub_create_draft(state: &AppState, draft: Result<EntryDraft, String>) -> Response {
     let draft = match draft {
         Ok(draft) => draft,
         Err(message) => return invalid_request(&message),
     };
-    match create_entry(&state, draft) {
+    match create_entry(state, draft) {
         Ok(entry) => (
             StatusCode::CREATED,
             [(header::LOCATION, entry.canonical_url)],
@@ -356,6 +354,664 @@ pub async fn micropub_create(
             "falha ao gravar a entrada",
         ),
     }
+}
+
+// ---- Gestão: update, delete, undelete (ticket #42, SPEC-018) -----------------
+
+/// Um valor de propriedade num pedido de update: texto, ou foto
+/// (URL + alt) quando a propriedade é `photo`.
+enum PropValue {
+    Text(String),
+    Photo(PhotoInput),
+}
+
+impl PropValue {
+    /// O texto do valor: o próprio texto, ou a URL da foto.
+    fn as_text(&self) -> String {
+        match self {
+            PropValue::Text(text) => text.clone(),
+            PropValue::Photo(photo) => photo.url.clone(),
+        }
+    }
+
+    /// O anexo de um valor de `photo`: o objeto com alt, ou o
+    /// texto tratado como URL sem alt (o validador do core barra
+    /// foto sem alt na gravação, como na criação).
+    fn photo_attachment(&self) -> MediaAttachment {
+        match self {
+            PropValue::Photo(photo) => PhotoInput {
+                url: photo.url.clone(),
+                alt: photo.alt.clone(),
+            }
+            .into_attachment(),
+            PropValue::Text(url) => PhotoInput {
+                url: url.clone(),
+                alt: None,
+            }
+            .into_attachment(),
+        }
+    }
+}
+
+/// As operações de um update já parseadas, qualquer que seja o
+/// formato de entrada: `replace` e `add` por propriedade,
+/// `delete` com valores e `delete` de propriedade inteira.
+#[derive(Default)]
+struct UpdateOps {
+    replace: Vec<(String, Vec<PropValue>)>,
+    add: Vec<(String, Vec<PropValue>)>,
+    delete_values: Vec<(String, Vec<PropValue>)>,
+    delete_props: Vec<String>,
+}
+
+fn push_op(list: &mut Vec<(String, Vec<PropValue>)>, prop: &str, value: PropValue) {
+    if let Some((_, values)) = list.iter_mut().find(|(name, _)| name == prop) {
+        values.push(value);
+    } else {
+        list.push((prop.to_string(), vec![value]));
+    }
+}
+
+/// As propriedades que o update conhece — o vocabulário da
+/// criação (#40/#41). Fora dele é erro nomeado: ignorar em
+/// silêncio um campo que o cliente acha que editou mentiria.
+const EDITABLE_PROPERTIES: [&str; 7] = [
+    "name",
+    "content",
+    "summary",
+    "category",
+    "published",
+    "visibility",
+    "photo",
+];
+
+fn check_property(prop: &str) -> Result<(), String> {
+    if EDITABLE_PROPERTIES.contains(&prop) {
+        Ok(())
+    } else {
+        Err(format!("propriedade não suportada no update: {prop}"))
+    }
+}
+
+/// A chave de uma operação em form-encoded: `replace[content]`,
+/// `add[category][]`, `delete[photo]` — devolve (operação,
+/// propriedade). Qualquer outra forma é `None`.
+fn bracket_key(key: &str) -> Option<(&str, &str)> {
+    let key = key.strip_suffix("[]").unwrap_or(key);
+    let (op, rest) = key.split_once('[')?;
+    let prop = rest.strip_suffix(']')?;
+    if prop.is_empty() || prop.contains(['[', ']']) {
+        return None;
+    }
+    Some((op, prop))
+}
+
+/// O pedido de gestão em form-encoded: `action` + `url`, e no
+/// update os pares com colchetes (`replace[prop]=valor`,
+/// repetidos para vários valores; `delete[prop]=` com valor
+/// vazio remove a propriedade inteira). Foto em form é URL sem
+/// alt — alt em update é do formato JSON, como a spec desenha o
+/// objeto de foto.
+fn action_from_form(
+    pairs: &[(String, String)],
+    action: &str,
+) -> Result<(String, UpdateOps), String> {
+    let mut url: Option<String> = None;
+    let mut ops = UpdateOps::default();
+    for (key, value) in pairs {
+        match key.as_str() {
+            "action" | "access_token" => {}
+            "url" => url = Some(value.clone()),
+            _ => {
+                if action != "update" {
+                    continue;
+                }
+                let Some((op, prop)) = bracket_key(key) else {
+                    return Err(format!(
+                        "campo não suportado no update: {key} \
+                         (use replace[prop], add[prop] ou delete[prop])"
+                    ));
+                };
+                check_property(prop)?;
+                let parsed = if prop == "photo" {
+                    PropValue::Photo(PhotoInput {
+                        url: value.clone(),
+                        alt: None,
+                    })
+                } else {
+                    PropValue::Text(value.clone())
+                };
+                match op {
+                    "replace" => push_op(&mut ops.replace, prop, parsed),
+                    "add" => push_op(&mut ops.add, prop, parsed),
+                    "delete" => {
+                        if value.is_empty() {
+                            if !ops.delete_props.iter().any(|name| name == prop) {
+                                ops.delete_props.push(prop.to_string());
+                            }
+                        } else {
+                            push_op(&mut ops.delete_values, prop, parsed);
+                        }
+                    }
+                    _ => return Err(format!("operação de update desconhecida: {op}")),
+                }
+            }
+        }
+    }
+    let url = url
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| "campo url ausente".to_string())?;
+    Ok((url, ops))
+}
+
+/// Os valores de uma propriedade num mapa de operação JSON:
+/// lista, ou valor único tratado como lista de um. `photo`
+/// aceita o objeto `{"value", "alt"}` da spec; as demais, texto
+/// (ou o `value` do objeto `{value, html}`).
+fn json_prop_values(prop: &str, value: &serde_json::Value) -> Result<Vec<PropValue>, String> {
+    let items: Vec<&serde_json::Value> = match value {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        single => vec![single],
+    };
+    items
+        .into_iter()
+        .map(|item| {
+            if prop == "photo" {
+                photo_from_json(item)
+                    .map(PropValue::Photo)
+                    .ok_or_else(|| "valor inválido para a propriedade photo".to_string())
+            } else {
+                property_text(item)
+                    .map(PropValue::Text)
+                    .ok_or_else(|| format!("valor inválido para a propriedade {prop}"))
+            }
+        })
+        .collect()
+}
+
+fn json_op_map(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Vec<(String, Vec<PropValue>)>, String> {
+    let Some(value) = object.get(key) else {
+        return Ok(Vec::new());
+    };
+    let Some(map) = value.as_object() else {
+        return Err(format!("{key} precisa ser um objeto de propriedades"));
+    };
+    let mut ops = Vec::new();
+    for (prop, values) in map {
+        check_property(prop)?;
+        ops.push((prop.clone(), json_prop_values(prop, values)?));
+    }
+    Ok(ops)
+}
+
+/// O pedido de gestão em JSON: `{"action", "url", "replace",
+/// "add", "delete"}`. O `delete` tem duas formas na spec: mapa
+/// de propriedade para valores a remover, ou lista de nomes de
+/// propriedade a remover inteiras.
+fn action_from_json(
+    object: &serde_json::Map<String, serde_json::Value>,
+    action: &str,
+) -> Result<(String, UpdateOps), String> {
+    let url = object
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| "campo url ausente".to_string())?;
+    if action != "update" {
+        return Ok((url, UpdateOps::default()));
+    }
+    let mut ops = UpdateOps {
+        replace: json_op_map(object, "replace")?,
+        add: json_op_map(object, "add")?,
+        ..Default::default()
+    };
+    match object.get("delete") {
+        None => {}
+        Some(serde_json::Value::Array(names)) => {
+            for name in names {
+                let Some(prop) = name.as_str() else {
+                    return Err("delete como lista pede nomes de propriedade".to_string());
+                };
+                check_property(prop)?;
+                ops.delete_props.push(prop.to_string());
+            }
+        }
+        Some(serde_json::Value::Object(_)) => {
+            ops.delete_values = json_op_map(object, "delete")?;
+        }
+        Some(_) => {
+            return Err("delete precisa ser objeto ou lista de propriedades".to_string());
+        }
+    }
+    Ok((url, ops))
+}
+
+/// O desfecho de procurar o post de uma ação pela URL canônica,
+/// enxergando o tombstone (a leitura de gestão do storage,
+/// SPEC-018): as leituras públicas filtram apagadas, mas quem
+/// administra precisa distinguir viva, excluída e inexistente —
+/// cada uma tem o seu erro nomeado.
+enum Resolved {
+    Live(UniversalEntry),
+    Deleted(UniversalEntry),
+    Missing,
+}
+
+fn resolve_post(state: &AppState, url: &str) -> Result<Resolved, Response> {
+    match state.store.entry_by_canonical_url_including_deleted(url) {
+        Ok(Some((entry, None))) => Ok(Resolved::Live(entry)),
+        Ok(Some((entry, Some(_)))) => Ok(Resolved::Deleted(entry)),
+        Ok(None) => Ok(Resolved::Missing),
+        Err(_) => Err(micropub_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "falha ao ler o post",
+        )),
+    }
+}
+
+fn post_not_found() -> Response {
+    invalid_request("post não encontrado para a URL informada")
+}
+
+fn first_text(values: &[PropValue]) -> String {
+    values.first().map(PropValue::as_text).unwrap_or_default()
+}
+
+/// O texto único de uma propriedade de valor único: aparado, e
+/// vazio vira `None` — a mesma leitura da criação.
+fn single_text(values: &[PropValue]) -> Option<String> {
+    let text = first_text(values).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn text_list(values: &[PropValue]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| value.as_text().trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+/// O estado editável do post durante um update: nasce do post
+/// atual, as operações mexem nele e no fim ele vira `EntryDraft`
+/// — o mesmo rascunho que a edição do painel monta. Propriedade
+/// não citada fica como está, inclusive anexos com metadados já
+/// enriquecidos e o contexto de interação (que esta fatia não
+/// edita).
+struct UpdateState {
+    title: Option<String>,
+    content: String,
+    summary: Option<String>,
+    categories: Vec<String>,
+    published: String,
+    published_changed: bool,
+    visibility: Visibility,
+    visibility_changed: bool,
+    attachments: Vec<MediaAttachment>,
+}
+
+impl UpdateState {
+    fn from_entry(entry: &UniversalEntry) -> Self {
+        Self {
+            title: entry.title.clone(),
+            content: entry.body_markdown.clone(),
+            summary: entry.summary.clone(),
+            categories: entry.tags.clone(),
+            published: entry.published_at.clone(),
+            published_changed: false,
+            visibility: entry.visibility,
+            visibility_changed: false,
+            attachments: entry.attachments.clone(),
+        }
+    }
+
+    fn apply(&mut self, ops: UpdateOps) -> Result<(), String> {
+        for (prop, values) in &ops.replace {
+            self.replace(prop, values)?;
+        }
+        for (prop, values) in &ops.add {
+            self.add(prop, values)?;
+        }
+        for (prop, values) in &ops.delete_values {
+            self.delete_values(prop, values)?;
+        }
+        for prop in &ops.delete_props {
+            self.delete_prop(prop)?;
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, prop: &str, values: &[PropValue]) -> Result<(), String> {
+        match prop {
+            "name" => self.title = single_text(values),
+            "content" => self.content = first_text(values),
+            "summary" => self.summary = single_text(values),
+            "category" => self.categories = text_list(values),
+            "published" => {
+                let value = first_text(values).trim().to_string();
+                if value.is_empty() {
+                    return Err("published não pode ser vazio".to_string());
+                }
+                self.published = value;
+                self.published_changed = true;
+            }
+            "visibility" => {
+                self.visibility = parse_visibility(first_text(values).trim())?;
+                self.visibility_changed = true;
+            }
+            "photo" => {
+                self.attachments = values.iter().map(PropValue::photo_attachment).collect();
+            }
+            _ => return Err(format!("propriedade não suportada no update: {prop}")),
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, prop: &str, values: &[PropValue]) -> Result<(), String> {
+        match prop {
+            // Lista: anexa sem duplicar, como a spec manda.
+            "category" => {
+                for tag in text_list(values) {
+                    if !self.categories.contains(&tag) {
+                        self.categories.push(tag);
+                    }
+                }
+                Ok(())
+            }
+            "photo" => {
+                for value in values {
+                    let url = value.as_text();
+                    if !self.attachments.iter().any(|a| a.url == url) {
+                        self.attachments.push(value.photo_attachment());
+                    }
+                }
+                Ok(())
+            }
+            // Valor único não tem a que anexar: `add` é `replace`.
+            _ => self.replace(prop, values),
+        }
+    }
+
+    fn delete_values(&mut self, prop: &str, values: &[PropValue]) -> Result<(), String> {
+        match prop {
+            "category" => {
+                let remove = text_list(values);
+                self.categories.retain(|tag| !remove.contains(tag));
+            }
+            "photo" => {
+                let urls: Vec<String> = values.iter().map(PropValue::as_text).collect();
+                self.attachments.retain(|a| !urls.contains(&a.url));
+            }
+            "name" => {
+                if self
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| text_list(values).iter().any(|v| v == title))
+                {
+                    self.title = None;
+                }
+            }
+            "summary" => {
+                if self
+                    .summary
+                    .as_deref()
+                    .is_some_and(|summary| text_list(values).iter().any(|v| v == summary))
+                {
+                    self.summary = None;
+                }
+            }
+            "content" => {
+                if text_list(values).iter().any(|v| v == &self.content) {
+                    self.content = String::new();
+                }
+            }
+            // Remover o valor atual de `published`/`visibility`
+            // é remover a propriedade — e ela não pode ser
+            // removida (ver `delete_prop`). Valor que não é o
+            // atual não remove nada.
+            "published" => {
+                if text_list(values).iter().any(|v| v == &self.published) {
+                    return Err(
+                        "a propriedade published não pode ser removida; use replace para trocá-la"
+                            .to_string(),
+                    );
+                }
+            }
+            "visibility" => {
+                if text_list(values)
+                    .iter()
+                    .any(|v| v == self.visibility.as_str())
+                {
+                    return Err(
+                        "a propriedade visibility não pode ser removida; use replace para trocá-la"
+                            .to_string(),
+                    );
+                }
+            }
+            _ => return Err(format!("propriedade não suportada no update: {prop}")),
+        }
+        Ok(())
+    }
+
+    fn delete_prop(&mut self, prop: &str) -> Result<(), String> {
+        match prop {
+            "name" => self.title = None,
+            "summary" => self.summary = None,
+            "content" => self.content = String::new(),
+            "category" => self.categories.clear(),
+            "photo" => self.attachments.clear(),
+            "published" | "visibility" => {
+                return Err(format!(
+                    "a propriedade {prop} não pode ser removida; use replace para trocá-la"
+                ));
+            }
+            _ => return Err(format!("propriedade não suportada no update: {prop}")),
+        }
+        Ok(())
+    }
+}
+
+/// `action=update`: monta o estado editado sobre o post atual e
+/// passa pelo mesmo caminho da edição do painel — `apply_draft`,
+/// enriquecimento de mídia local, validação do core, gravação e
+/// `publish_effects`. Slug e URL canônica são estáveis, como no
+/// painel, então a URL nunca muda e a resposta é `204` (a spec
+/// pede `201` com `Location` só quando a URL muda).
+fn micropub_update(state: &AppState, url: &str, ops: UpdateOps) -> Response {
+    let entry = match resolve_post(state, url) {
+        Ok(Resolved::Live(entry)) => entry,
+        Ok(Resolved::Deleted(_)) => {
+            return invalid_request(
+                "post excluído não pode ser editado; restaure com action=undelete",
+            );
+        }
+        Ok(Resolved::Missing) => return post_not_found(),
+        Err(response) => return response,
+    };
+    let mut update = UpdateState::from_entry(&entry);
+    if let Err(message) = update.apply(ops) {
+        return invalid_request(&message);
+    }
+    let was_live = is_live(&entry);
+    let was_draft = is_draft(&entry);
+    let published_changed = update.published_changed;
+    let published = update.published.clone();
+    let entry_type = if !update.attachments.is_empty() {
+        EntryType::Photo
+    } else if update.title.is_some() {
+        EntryType::Article
+    } else {
+        EntryType::Note
+    };
+    let draft = EntryDraft {
+        entry_type,
+        title: update.title,
+        summary: update.summary,
+        body_markdown: update.content,
+        tags: update.categories,
+        attachments: update.attachments,
+        interaction: entry.interaction.clone(),
+        visibility: update.visibility,
+        // Rascunho do painel continua rascunho — salvo se o
+        // update trocou a visibilidade de propósito, caso em que
+        // ele sai do rascunho para a visibilidade declarada.
+        draft: was_draft && !update.visibility_changed,
+        published_at: None,
+    };
+    let mut entry = entry;
+    apply_draft(&mut entry, draft);
+    enrich_local_media(state, &mut entry);
+    // O `apply_draft` não toca a data (a criação a fixa antes
+    // dele); `published` substituído é aplicado aqui, como o
+    // painel faria pela edição completa.
+    if published_changed {
+        entry.published_at = published;
+    }
+    entry.updated_at = Some(now());
+    if let Err(error) = EntryValidator::validate(&entry) {
+        return invalid_request(&error.to_string());
+    }
+    if state.store.save_entry(&entry).is_err() {
+        return micropub_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "falha ao gravar a entrada",
+        );
+    }
+    if is_live(&entry) {
+        publish_effects(state, &entry, was_live);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `action=delete`: a exclusão do painel por outra porta — o
+/// caminho compartilhado `soft_delete_entry` (Delete AP com a
+/// entrada viva, soft delete, entrega enfileirada).
+fn micropub_delete(state: &AppState, url: &str) -> Response {
+    let entry = match resolve_post(state, url) {
+        Ok(Resolved::Live(entry)) => entry,
+        Ok(Resolved::Deleted(_)) => return invalid_request("post já está excluído"),
+        Ok(Resolved::Missing) => return post_not_found(),
+        Err(response) => return response,
+    };
+    match soft_delete_entry(state, &entry) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => micropub_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "falha ao excluir a entrada",
+        ),
+    }
+}
+
+/// `action=undelete`: o espelho da exclusão, pela primitiva
+/// `restore_entry` do storage. Restaurado um post vivo, os
+/// efeitos de publicação saem como criação — o lado remoto
+/// recebeu um Delete, e a volta do post é um objeto novo para
+/// ele (SPEC-018).
+fn micropub_undelete(state: &AppState, url: &str) -> Response {
+    let entry = match resolve_post(state, url) {
+        Ok(Resolved::Deleted(entry)) => entry,
+        Ok(Resolved::Live(_)) => return invalid_request("post não está excluído"),
+        Ok(Resolved::Missing) => return post_not_found(),
+        Err(response) => return response,
+    };
+    match state.store.restore_entry(&entry.id) {
+        Ok(true) => {
+            if is_live(&entry) {
+                publish_effects(state, &entry, false);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => invalid_request("post não está excluído"),
+        Err(_) => micropub_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "falha ao restaurar a entrada",
+        ),
+    }
+}
+
+/// O despacho das ações de gestão: nome desconhecido é erro
+/// nomeado, e o parsing do formato (form ou JSON) só roda para
+/// ação conhecida.
+fn micropub_action(
+    state: &AppState,
+    action: &str,
+    parse: impl FnOnce(&str) -> Result<(String, UpdateOps), String>,
+) -> Response {
+    match action {
+        "update" | "delete" | "undelete" => {}
+        other => {
+            return invalid_request(&format!(
+                "action={other} não é suportada (use update, delete ou undelete)"
+            ));
+        }
+    }
+    let (url, ops) = match parse(action) {
+        Ok(pair) => pair,
+        Err(message) => return invalid_request(&message),
+    };
+    match action {
+        "update" => micropub_update(state, &url, ops),
+        "delete" => micropub_delete(state, &url),
+        _ => micropub_undelete(state, &url),
+    }
+}
+
+/// POST /micropub: sem `action`, cria note/article/photo (#40,
+/// #41); com `action`, despacha a gestão do post (#42). A régua
+/// roda antes do parsing — sem token válido nem o corpo é lido
+/// como pedido.
+pub async fn micropub_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(response) = authorize_api(&state, &headers, SCOPE_POST_WRITE) {
+        return response;
+    }
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("application/json"));
+    if is_json {
+        let value: serde_json::Value = match serde_json::from_slice(&body) {
+            Ok(value) => value,
+            Err(_) => return invalid_request("corpo JSON inválido"),
+        };
+        let Some(object) = value.as_object() else {
+            return invalid_request("corpo JSON precisa ser um objeto");
+        };
+        if let Some(action) = object.get("action") {
+            let Some(action) = action.as_str() else {
+                return invalid_request("action precisa ser texto");
+            };
+            let action = action.to_string();
+            return micropub_action(&state, &action, |name| action_from_json(object, name));
+        }
+        return micropub_create_draft(&state, draft_from_json(&value));
+    }
+    let pairs = form_pairs(&body);
+    let action = pairs
+        .iter()
+        .find(|(key, _)| key == "action")
+        .map(|(_, value)| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(action) = action {
+        return micropub_action(&state, &action, |name| action_from_form(&pairs, name));
+    }
+    micropub_create_draft(&state, draft_from_form(&pairs))
 }
 
 /// POST /micropub/media: o media endpoint (ticket #41,
@@ -436,23 +1092,122 @@ pub async fn micropub_media_upload(
 pub struct MicropubQuery {
     #[serde(default)]
     q: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
 }
 
-/// GET /micropub?q=config: a configuração da instância. O
-/// `media-endpoint` só é anunciado quando a instância tem mídia
-/// local configurada e perfil de operadora (#41): sem isso o
-/// endpoint responderia 503 a qualquer upload, e anunciar um
-/// endpoint que não funciona mentiria para o cliente — a mesma
-/// régua que o #40 aplicou quando ele não existia.
+/// A representação de origem de um post (`q=source`, #42): as
+/// propriedades Micropub do post vivo, no formato que os
+/// clientes usam para editar. Só entram propriedades presentes;
+/// `photo` é texto puro sem alt e objeto `{"value", "alt"}` com
+/// alt — o mesmo formato que a criação aceita, para a volta
+/// `q=source` → update ser simétrica. `visibility` entra sempre:
+/// é do vocabulário desta casa (#40), e omiti-la faria o cliente
+/// que edita a partir do `q=source` perder a visibilidade do
+/// post. Post excluído é erro, não representação (SPEC-018): o
+/// tombstone é registro interno, não um post editável.
+fn micropub_source(state: &AppState, url: &str) -> Response {
+    let entry = match resolve_post(state, url) {
+        Ok(Resolved::Live(entry)) => entry,
+        Ok(Resolved::Deleted(_)) => {
+            return invalid_request("post excluído não tem representação de origem");
+        }
+        Ok(Resolved::Missing) => return post_not_found(),
+        Err(response) => return response,
+    };
+    let mut properties = serde_json::Map::new();
+    if let Some(title) = entry
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        properties.insert("name".to_string(), serde_json::json!([title]));
+    }
+    if !entry.body_markdown.is_empty() {
+        properties.insert(
+            "content".to_string(),
+            serde_json::json!([entry.body_markdown]),
+        );
+    }
+    if let Some(summary) = entry
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|summary| !summary.is_empty())
+    {
+        properties.insert("summary".to_string(), serde_json::json!([summary]));
+    }
+    if !entry.tags.is_empty() {
+        properties.insert("category".to_string(), serde_json::json!(entry.tags));
+    }
+    properties.insert(
+        "published".to_string(),
+        serde_json::json!([entry.published_at]),
+    );
+    let photos: Vec<serde_json::Value> = entry
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.kind == MediaKind::Image)
+        .map(|attachment| {
+            match attachment
+                .alt_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|alt| !alt.is_empty())
+            {
+                Some(alt) => serde_json::json!({ "value": attachment.url, "alt": alt }),
+                None => serde_json::json!(attachment.url),
+            }
+        })
+        .collect();
+    if !photos.is_empty() {
+        properties.insert("photo".to_string(), serde_json::Value::Array(photos));
+    }
+    properties.insert(
+        "visibility".to_string(),
+        serde_json::json!([entry.visibility.as_str()]),
+    );
+    Json(serde_json::json!({
+        "type": ["h-entry"],
+        "properties": properties,
+    }))
+    .into_response()
+}
+
+/// GET /micropub: as consultas `q=`. O `q=config` é a
+/// configuração da instância — o `media-endpoint` só é anunciado
+/// quando a instância tem mídia local configurada e perfil de
+/// operadora (#41): sem isso o endpoint responderia 503 a
+/// qualquer upload, e anunciar um endpoint que não funciona
+/// mentiria para o cliente — a mesma régua que o #40 aplicou
+/// quando ele não existia. O `q=source` (#42) é gestão de post:
+/// além do Bearer válido, exige o escopo `post:write`, como as
+/// ações do POST.
 pub async fn micropub_query(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<MicropubQuery>,
 ) -> Response {
-    if let Err(response) = authenticate_bearer(&state, &headers) {
-        return response;
-    }
+    let info = match authenticate_bearer(&state, &headers) {
+        Ok(info) => info,
+        Err(response) => return response,
+    };
     match query.q.as_deref() {
+        Some("source") => {
+            if let Err(response) = require_scope(&info, SCOPE_POST_WRITE) {
+                return response;
+            }
+            let Some(url) = query
+                .url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+            else {
+                return invalid_request("parâmetro url ausente na consulta q=source");
+            };
+            micropub_source(&state, url)
+        }
         Some("config") => {
             let mut config = serde_json::json!({
                 "post-types": [

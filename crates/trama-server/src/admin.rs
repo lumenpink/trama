@@ -17,7 +17,6 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::Deserialize;
-use trama_adapter_activitypub::delete_activity;
 use trama_adapter_indieweb::{entry_collection, AUTHORIZATION_ENDPOINT_PATH};
 use trama_core::{
     EntryType, EntryValidator, InteractionContext, MediaAttachment, MediaKind, Protocol,
@@ -27,9 +26,10 @@ use trama_identity::{verify_password, SessionSigner};
 
 use crate::compose::{
     apply_draft, create_entry, enrich_local_media, hex, is_draft, is_live, mime_guess, now,
-    publish_effects, random_hex, slugify, unique_slug, CreateEntryError, EntryDraft,
+    publish_effects, random_hex, slugify, soft_delete_entry, unique_slug, CreateEntryError,
+    EntryDraft,
 };
-use crate::{ap_profile_of, enqueue_entry_delivery, AppState};
+use crate::AppState;
 
 /// Sessão dura 24h; o prazo vai carimbado no próprio token HMAC.
 const SESSION_TTL_SECS: i64 = 24 * 3600;
@@ -969,24 +969,9 @@ pub async fn delete_submit(
     let Some(entry) = entry else {
         return crate::not_found().await;
     };
-    let now = now();
-    // A atividade Delete é montada com a entrada ainda viva; o soft
-    // delete vem depois e a entrega sai pela fila existente.
-    let activity =
-        ap_profile_of(&state.store).and_then(|profile| delete_activity(&profile, &entry, &now));
-    let _ = state.store.delete_entry(&entry.id, &now);
-    if let Some(activity) = activity {
-        let _ = enqueue_entry_delivery(&state.store, &entry, &activity, &now);
-        if state.spawn_worker {
-            if let Some(signer) = &state.signer {
-                crate::spawn_ap_delivery(
-                    state.store.clone(),
-                    state.fetcher.clone(),
-                    signer.clone(),
-                );
-            }
-        }
-    }
+    // O caminho de exclusão é o compartilhado do compose (SPEC-018):
+    // Delete AP com a entrada viva, soft delete e entrega enfileirada.
+    let _ = soft_delete_entry(&state, &entry);
     Redirect::to("/admin").into_response()
 }
 

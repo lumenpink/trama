@@ -46,6 +46,12 @@
 //! e o `q=config` anuncia o `media-endpoint` quando a instância
 //! tem mídia configurada; `photo` na criação faz a entrada `photo`,
 //! com o alt que o validador do core exige.
+//! Update, delete/undelete e `q=source` (ticket #42, SPEC-018):
+//! o `POST /micropub` despacha por `action` para a gestão do post
+//! — editar pelo mesmo `apply_draft` do painel, excluir pelo
+//! mesmo caminho do Delete AP + soft delete, restaurar pelo
+//! espelho do storage — e o `q=source` devolve a representação de
+//! origem do post, atrás de `post:write` como as ações.
 //!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
@@ -275,7 +281,7 @@ fn router_full(
         )
         .route(
             trama_adapter_indieweb::MICROPUB_ENDPOINT_PATH,
-            get(micropub::micropub_query).post(micropub::micropub_create),
+            get(micropub::micropub_query).post(micropub::micropub_post),
         )
         .route(
             trama_adapter_indieweb::MICROPUB_MEDIA_ENDPOINT_PATH,

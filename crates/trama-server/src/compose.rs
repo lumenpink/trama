@@ -14,7 +14,7 @@
 
 use rand::rngs::OsRng;
 use rand::RngCore;
-use trama_adapter_activitypub::{entry_activity, update_activity};
+use trama_adapter_activitypub::{delete_activity, entry_activity, update_activity};
 use trama_adapter_indieweb::{entry_collection, JoajuRenderer};
 use trama_core::{
     EntryType, EntryValidator, InteractionContext, MediaAttachment, UniversalEntry, Visibility,
@@ -155,6 +155,39 @@ pub(crate) fn publish_effects(state: &AppState, entry: &UniversalEntry, update: 
             crate::spawn_ap_delivery(state.store.clone(), state.fetcher.clone(), signer.clone());
         }
     }
+}
+
+/// Exclusão suave pelo caminho único (SPEC-018): monta a
+/// atividade `Delete` do ActivityPub com a entrada ainda viva,
+/// aplica o soft delete do storage e enfileira a entrega. Nasceu
+/// inline no painel (#11/#13); o Micropub (#42) é a segunda porta
+/// que exclui, e a regra é a de sempre — um caminho só, para
+/// painel e API não divergirem nem na federação da exclusão.
+/// Devolve se havia entrada viva para excluir.
+pub(crate) fn soft_delete_entry(
+    state: &AppState,
+    entry: &UniversalEntry,
+) -> Result<bool, CreateEntryError> {
+    let now = now();
+    let activity =
+        ap_profile_of(&state.store).and_then(|profile| delete_activity(&profile, entry, &now));
+    let deleted = state
+        .store
+        .delete_entry(&entry.id, &now)
+        .map_err(|error| CreateEntryError::Storage(error.to_string()))?;
+    if let Some(activity) = activity {
+        let _ = enqueue_entry_delivery(&state.store, entry, &activity, &now);
+        if state.spawn_worker {
+            if let Some(signer) = &state.signer {
+                crate::spawn_ap_delivery(
+                    state.store.clone(),
+                    state.fetcher.clone(),
+                    signer.clone(),
+                );
+            }
+        }
+    }
+    Ok(deleted)
 }
 
 /// A entrada neutra de uma criação: o que qualquer porta (painel,

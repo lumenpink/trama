@@ -544,6 +544,36 @@ impl SqliteStore {
         Ok(changed > 0)
     }
 
+    /// Desfaz o soft delete: limpa o `deleted_at` de um tombstone.
+    /// É ato explícito como o [`SqliteStore::delete_entry`] — o
+    /// `save_entry` não ressuscita (o upsert dele não toca em
+    /// `deleted_at`), então restaurar precisava de primitiva
+    /// própria (SPEC-018). Retorna `false` se a entrada não estava
+    /// excluída.
+    pub fn restore_entry(&self, id: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE entries SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+                params![id],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    /// Leitura de gestão pela URL canônica, enxergando tombstones:
+    /// devolve a entrada e o `deleted_at` dela (`None` na tupla se
+    /// viva; `None` fora dela se não há entrada com essa URL). É a
+    /// leitura de quem administra (undelete, `q=source` — SPEC-018);
+    /// as leituras públicas seguem filtrando apagadas.
+    pub fn entry_by_canonical_url_including_deleted(
+        &self,
+        url: &str,
+    ) -> Result<Option<(UniversalEntry, Option<String>)>> {
+        let conn = self.lock()?;
+        load_entry_including_deleted(&conn, "canonical_url = ?1", params![url])
+    }
+
     pub fn record_syndication(&self, entry_id: &str, record: &SyndicationRecord) -> Result<()> {
         let conn = self.lock()?;
         upsert_syndication(&conn, entry_id, record)
@@ -1993,6 +2023,30 @@ fn load_entry(
     let mut entry: UniversalEntry = serde_json::from_str(&payload).map_err(json_err)?;
     entry.syndications = load_syndications(conn, &entry.id)?;
     Ok(Some(entry))
+}
+
+/// Como `load_entry`, mas sem o filtro de `deleted_at` — e
+/// devolvendo o carimbo junto, para a leitura de gestão distinguir
+/// viva de tombstone (SPEC-018).
+fn load_entry_including_deleted(
+    conn: &Connection,
+    condition: &str,
+    params: impl rusqlite::Params,
+) -> Result<Option<(UniversalEntry, Option<String>)>> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            &format!("SELECT payload_json, deleted_at FROM entries WHERE {condition}"),
+            params,
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map_err)?;
+    let Some((payload, deleted_at)) = row else {
+        return Ok(None);
+    };
+    let mut entry: UniversalEntry = serde_json::from_str(&payload).map_err(json_err)?;
+    entry.syndications = load_syndications(conn, &entry.id)?;
+    Ok(Some((entry, deleted_at)))
 }
 
 fn load_syndications(conn: &Connection, entry_id: &str) -> Result<Vec<SyndicationRecord>> {
