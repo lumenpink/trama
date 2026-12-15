@@ -2,12 +2,18 @@
 //! (padrão `127.0.0.1:3000`). Argumentos `--db` e `--bind` têm precedência.
 //!
 //! Layout de tenants (#51, SPEC-020): com `TRAMA_TENANTS_DIR` (ou
-//! `--tenants-dir`), os caminhos nascem da pasta do tenant servido
+//! `--tenants-dir`), os caminhos nascem da pasta de cada tenant
 //! — `<raiz>/<domínio>/` com `trama.db`, `media/` e `secrets/` —
-//! escolhido por `TRAMA_TENANT`/`--tenant` ou por ser o único da
-//! raiz; todos os tenants são validados na partida, com erro
-//! nomeado. Raiz de tenants não combina com `TRAMA_DB`/
-//! `TRAMA_SECRETS_DIR` na mesma partida (configuração ambígua).
+//! e todos os tenants são validados na partida, com erro nomeado.
+//! Raiz de tenants não combina com `TRAMA_DB`/`TRAMA_SECRETS_DIR`
+//! na mesma partida (configuração ambígua).
+//!
+//! Resolução por Host (#52, SPEC-021): no modo servidor com raiz
+//! de tenants, o processo serve **todos** os domínios da raiz de
+//! uma vez, resolvendo cada requisição pelo `Host`.
+//! `TRAMA_TENANT`/`--tenant` deixa de escolher "o servido" e passa
+//! a nomear o tenant dos comandos de uma vez e do laço periódico
+//! (a iteração do laço por todos os tenants é o #53).
 //!
 //! Gatilhos de webmention enquanto o compositor (#11) não existe:
 //!
@@ -41,10 +47,10 @@ use trama_adapter_activitypub::entry_activity;
 use trama_adapter_indieweb::JoajuRenderer;
 use trama_identity::{ApSigner, SessionSigner};
 use trama_media::MediaStore;
-use trama_server::tenant::{discover_tenants, select_tenant};
+use trama_server::tenant::{discover_tenants, select_tenant, Tenant};
 use trama_server::{
     ap_profile_of, enqueue_entry_delivery, enqueue_outbound, process_ap_due, process_due,
-    router_with_media, GuardedFetcher,
+    router_with_media, router_with_tenants, AdminState, GuardedFetcher, TenantRuntime,
 };
 use trama_storage_sqlite::SqliteStore;
 
@@ -128,8 +134,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             other => return Err(format!("argumento desconhecido: {other}").into()),
         }
     }
+    // Comandos de uma vez miram um tenant só (seleção da SPEC-020);
+    // o modo servidor com raiz de tenants serve todos de uma vez
+    // (SPEC-021) e tem caminho próprio, abaixo.
+    let one_shot = upload_media.is_some()
+        || send_slug.is_some()
+        || deliver_slug.is_some()
+        || process_once
+        || process_ap;
     // De onde nascem banco, segredos e mídia: da pasta do tenant
-    // servido, quando a raiz de tenants está configurada (SPEC-020);
+    // escolhido, quando a raiz de tenants está configurada (SPEC-020);
     // das variáveis de sempre, no modo de um domínio só. Os dois
     // modos na mesma partida são configuração ambígua — erro
     // nomeado, nunca precedência silenciosa.
@@ -141,10 +155,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into());
             }
             let tenants = discover_tenants(root).map_err(|error| error.to_string())?;
+            if !one_shot {
+                return serve_tenants(tenants, tenant_name.as_deref(), &bind).await;
+            }
             let tenant = select_tenant(&tenants, tenant_name.as_deref())
                 .map_err(|error| error.to_string())?;
             println!(
-                "tenant servido: {} ({})",
+                "tenant do comando: {} ({})",
                 tenant.domain(),
                 tenant.root().display()
             );
@@ -304,5 +321,100 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = tokio::signal::ctrl_c().await;
     })
     .await?;
+    Ok(())
+}
+
+/// Modo servidor do condomínio (#52, SPEC-021): monta o runtime
+/// de **todos** os tenants da raiz — banco, mídia e segredos de
+/// cada pasta — e serve o registro, resolvendo por `Host`.
+///
+/// O laço periódico das filas segue de um tenant só: o escolhido
+/// por `TRAMA_TENANT`/`--tenant`, ou o único da raiz. Com vários
+/// tenants e nenhuma escolha, ele não sobe (aviso abaixo): iterar
+/// os tenants no laço é o #53, sem fila nova nem escalonador
+/// (ADR-007, decisão 7). Os workers disparados por requisição já
+/// nascem certos, porque recebem o estado do tenant resolvido.
+/// Escolha nomeando um tenant inexistente é erro nomeado, como
+/// na seleção da SPEC-020.
+async fn serve_tenants(
+    tenants: Vec<Tenant>,
+    selected: Option<&str>,
+    bind: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let worker_domain = match select_tenant(&tenants, selected) {
+        Ok(tenant) => Some(tenant.domain().to_string()),
+        Err(error) if selected.is_some() => return Err(error.to_string().into()),
+        Err(error) => {
+            eprintln!(
+                "aviso: laço periódico das filas desligado ({error}); \
+                 a iteração dos tenants no laço é o #53"
+            );
+            None
+        }
+    };
+    let fetcher = GuardedFetcher::new();
+    let mut runtimes = Vec::with_capacity(tenants.len());
+    let mut worker_parts: Option<(SqliteStore, Option<ApSigner>)> = None;
+    for tenant in &tenants {
+        let store = tenant.open_store().map_err(|error| error.to_string())?;
+        let secrets_dir = tenant.secrets_dir();
+        let signer = load_signer(&store, Some(&secrets_dir));
+        // Cliente web (#11): o segredo de sessão mora no diretório
+        // de segredos do próprio tenant — sessão de um domínio não
+        // assina no outro.
+        let session = match SessionSigner::load_or_create(&secrets_dir) {
+            Ok(session) => Some(session),
+            Err(error) => {
+                eprintln!(
+                    "aviso: cliente web sem sessão em {} ({error})",
+                    tenant.domain()
+                );
+                None
+            }
+        };
+        if worker_domain.as_deref() == Some(tenant.domain()) {
+            worker_parts = Some((store.clone(), signer.clone()));
+        }
+        runtimes.push(TenantRuntime {
+            domain: tenant.domain().to_string(),
+            store,
+            signer,
+            admin: session.map(AdminState::new),
+            media: Some(tenant.media_store()),
+        });
+    }
+    if let Some((store, signer)) = worker_parts {
+        let fetcher = fetcher.clone();
+        tokio::spawn(async move {
+            loop {
+                let now = trama_storage_sqlite::now_rfc3339();
+                process_due(&store, &fetcher, &now, now_unix(), "webmention-worker").await;
+                if let Some(signer) = &signer {
+                    process_ap_due(
+                        &store,
+                        &fetcher,
+                        Some(signer),
+                        &now,
+                        now_unix(),
+                        "ap-worker",
+                    )
+                    .await;
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+    }
+    let domains: Vec<&str> = tenants.iter().map(|tenant| tenant.domain()).collect();
+    let addr: SocketAddr = bind.parse()?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!(
+        "trama-server ouvindo em http://{addr} (tenants: {})",
+        domains.join(", ")
+    );
+    axum::serve(listener, router_with_tenants(runtimes, fetcher, true))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
     Ok(())
 }

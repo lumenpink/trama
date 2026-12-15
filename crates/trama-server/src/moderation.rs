@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Form, State};
+use axum::extract::{Extension, Form};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -60,7 +60,10 @@ fn auth(
 
 // ---- Página ---------------------------------------------------------------
 
-pub async fn moderation_page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub async fn moderation_page(
+    Extension(state): Extension<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     let (admin, token) = match require_auth(&state, &headers) {
         Ok(pair) => pair,
         Err(response) => return response,
@@ -237,7 +240,7 @@ pub struct TargetForm {
 /// pendentes para ele. O diário registra o tamanho do efeito no
 /// motivo? Não: motivo é o dela; o efeito é consequência, não motivo.
 pub async fn block_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<BlockForm>,
 ) -> Response {
@@ -284,7 +287,7 @@ pub async fn block_submit(
 }
 
 pub async fn unblock_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<TargetForm>,
 ) -> Response {
@@ -316,7 +319,7 @@ pub async fn unblock_submit(
 }
 
 pub async fn silence_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<TargetForm>,
 ) -> Response {
@@ -339,7 +342,7 @@ pub async fn silence_submit(
 }
 
 pub async fn unsilence_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<TargetForm>,
 ) -> Response {
@@ -378,7 +381,7 @@ fn pending_follower(state: &AppState, actor_uri: &str) -> Option<ApFollower> {
 /// aprova localmente e nenhum `Accept` sai — declarado na SPEC-011:
 /// não se inventa atividade com id chutado.
 pub async fn follower_approve(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<FollowerForm>,
 ) -> Response {
@@ -428,7 +431,7 @@ pub async fn follower_approve(
 /// seguidora e limpa o pedido. Rejeitada não fica em estado escondido:
 /// some do grafo, e um `Follow` novo dela é um pedido novo.
 pub async fn follower_reject(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<FollowerForm>,
 ) -> Response {

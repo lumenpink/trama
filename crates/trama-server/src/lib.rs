@@ -77,9 +77,17 @@
 //! — uma pasta por domínio com `tenant.toml`, `trama.db`, `media/`
 //! e `secrets/` — validando todos com fail-fast nomeado na partida,
 //! e endereça os componentes de cada um (store, mídia, segredos).
-//! O processo segue servindo um tenant só (o do layout, quando a
-//! raiz está configurada; o das variáveis de sempre, quando não);
-//! a resolução por Host é o #52 e nenhuma rota muda aqui.
+//!
+//! Resolução de tenant pelo domínio (ticket #52, SPEC-021): o
+//! processo serve todos os tenants do registro de uma vez e um
+//! middleware resolve, por requisição, o tenant do `Host` — o
+//! estado que cada handler recebe é o daquele domínio (banco,
+//! mídia, segredos, perfil), e tudo que deriva de base URL deriva
+//! dele. Domínio fora do registro é 404 nomeado, sem tenant
+//! padrão; `/healthz` é do processo e não resolve tenant. Sem
+//! raiz de tenants, o registro tem um estado só e a resolução o
+//! devolve para qualquer `Host` — o comportamento histórico. Os
+//! laços de fundo iterando tenants são o #53.
 
 mod activitypub;
 mod admin;
@@ -100,11 +108,13 @@ pub use api_auth::{
     SCOPE_POST_WRITE, SCOPE_REACTIONS_READ,
 };
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, Form, Path, State};
+use axum::extract::{DefaultBodyLimit, Extension, Form, Path, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -144,6 +154,131 @@ pub struct AppState {
     /// `trama-media` grava. Sem ele, `/media/*` é 404 e o upload do
     /// compositor responde erro — a face pública segue de pé.
     pub media: Option<trama_media::MediaStore>,
+}
+
+/// Componentes de um tenant no modo condomínio (SPEC-021): os
+/// mesmos campos do `AppState` de um domínio só, endereçados pelo
+/// domínio — quem monta é a partida (o `main`, a partir do layout
+/// da SPEC-020), quem consome é o registro.
+pub struct TenantRuntime {
+    /// O domínio do tenant (a chave de resolução).
+    pub domain: String,
+    /// O banco do tenant.
+    pub store: SqliteStore,
+    /// A chave de assinatura AP carregada dos segredos do tenant.
+    pub signer: Option<trama_identity::ApSigner>,
+    /// O painel do tenant (sessão assinada pelos segredos dele).
+    pub admin: Option<AdminState>,
+    /// A mídia do tenant (a pasta `media/` dele).
+    pub media: Option<trama_media::MediaStore>,
+}
+
+/// Registro dos tenants servidos pelo processo (SPEC-021): o mapa
+/// de domínio → estado daquele tenant, montado uma vez na partida.
+/// A resolução por requisição é só consulta — nenhum componente
+/// abre por requisição.
+///
+/// Dois modos, escolhidos na partida e nunca pela requisição:
+/// condomínio (um estado por domínio; o `Host` manda e domínio
+/// fora do mapa não resolve) e um tenant só (o estado único é
+/// devolvido para qualquer `Host` — o comportamento histórico do
+/// servidor sem raiz de tenants).
+#[derive(Clone)]
+pub struct TenantRegistry {
+    by_domain: HashMap<String, Arc<AppState>>,
+    single: Option<Arc<AppState>>,
+}
+
+impl TenantRegistry {
+    fn single(state: AppState) -> Self {
+        Self {
+            by_domain: HashMap::new(),
+            single: Some(Arc::new(state)),
+        }
+    }
+
+    fn condominium(states: Vec<(String, AppState)>) -> Self {
+        Self {
+            by_domain: states
+                .into_iter()
+                .map(|(domain, state)| (domain, Arc::new(state)))
+                .collect(),
+            single: None,
+        }
+    }
+
+    /// Os domínios atendidos pelo registro (operação/diagnóstico).
+    pub fn domains(&self) -> Vec<&str> {
+        self.by_domain.keys().map(String::as_str).collect()
+    }
+
+    /// Resolve o estado de uma requisição pelo domínio dela.
+    /// `None` é só do modo condomínio: domínio fora do mapa.
+    fn resolve(&self, host: Option<&str>) -> Option<Arc<AppState>> {
+        if let Some(single) = &self.single {
+            return Some(single.clone());
+        }
+        let domain = normalize_host(host?)?;
+        self.by_domain.get(&domain).cloned()
+    }
+}
+
+/// Normaliza o `Host` para a chave do registro: minúsculas, sem a
+/// porta e sem ponto final (o domínio do layout já é caixa-baixa,
+/// SPEC-020). Host vazio ou só com porta não resolve.
+fn normalize_host(host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.');
+    let host = host.split(':').next().unwrap_or("");
+    let host = host.to_lowercase();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+/// Middleware da resolução (SPEC-021): escolhe o tenant pelo
+/// `Host` da requisição (sem ele, pela autoridade da URI) e o
+/// entrega aos handlers como `Extension<Arc<AppState>>` — o corpo
+/// dos handlers é o de sempre, sobre o estado do tenant resolvido.
+/// `/healthz` é do processo e passa sem resolver.
+async fn resolve_tenant(
+    State(registry): State<Arc<TenantRegistry>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path() == "/healthz" {
+        return next.run(request).await;
+    }
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| request.uri().host().map(str::to_string));
+    match registry.resolve(host.as_deref()) {
+        Some(state) => {
+            request.extensions_mut().insert(state);
+            next.run(request).await
+        }
+        None => tenant_not_found(host.as_deref()),
+    }
+}
+
+/// 404 nomeado do domínio não atendido: nomeia o domínio pedido e
+/// não serve conteúdo de tenant nenhum — é distinguível do 404 de
+/// página inexistente de um domínio válido.
+fn tenant_not_found(host: Option<&str>) -> Response {
+    let domain = host.unwrap_or("(sem Host)");
+    (
+        StatusCode::NOT_FOUND,
+        Html(format!(
+            "<!DOCTYPE html><html lang=\"pt-BR\"><body><h1>Domínio não atendido</h1>\
+             <p>Esta instância do Trama não atende o domínio <strong>{}</strong>.</p></body></html>",
+            admin::esc(domain)
+        )),
+    )
+        .into_response()
 }
 
 /// Monta o roteador da face pública, com fetch de produção (anti-SSRF sem
@@ -211,6 +346,34 @@ pub fn router_with_media(
     )
 }
 
+/// Roteador do condomínio (#52, SPEC-021): um processo serve
+/// todos os tenants do registro, resolvendo cada requisição pelo
+/// `Host`. Os componentes de cada tenant nascem na partida; aqui
+/// eles só viram o estado por domínio do registro.
+pub fn router_with_tenants(
+    tenants: Vec<TenantRuntime>,
+    fetcher: GuardedFetcher,
+    spawn_worker: bool,
+) -> Router {
+    let states = tenants
+        .into_iter()
+        .map(|runtime| {
+            (
+                runtime.domain,
+                AppState {
+                    store: runtime.store,
+                    fetcher: fetcher.clone(),
+                    spawn_worker,
+                    signer: runtime.signer,
+                    admin: runtime.admin,
+                    media: runtime.media,
+                },
+            )
+        })
+        .collect();
+    router_from_registry(TenantRegistry::condominium(states))
+}
+
 fn router_full(
     store: SqliteStore,
     fetcher: GuardedFetcher,
@@ -219,6 +382,19 @@ fn router_full(
     admin: Option<AdminState>,
     media: Option<trama_media::MediaStore>,
 ) -> Router {
+    router_from_registry(TenantRegistry::single(AppState {
+        store,
+        fetcher,
+        spawn_worker,
+        signer,
+        admin,
+        media,
+    }))
+}
+
+/// A tabela de rotas é uma só para os dois modos: quem muda é o
+/// registro que o middleware de resolução consulta.
+fn router_from_registry(registry: TenantRegistry) -> Router {
     Router::new()
         .route("/", get(home))
         .route(
@@ -319,14 +495,10 @@ fn router_full(
         .route("/ap/shared-inbox", post(ap_inbox::inbox))
         .route("/{collection}/{slug}", get(entry_page))
         .fallback(not_found)
-        .with_state(Arc::new(AppState {
-            store,
-            fetcher,
-            spawn_worker,
-            signer,
-            admin,
-            media,
-        }))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(registry),
+            resolve_tenant,
+        ))
 }
 
 fn now_unix() -> i64 {
@@ -414,7 +586,10 @@ pub(crate) fn unavailable() -> Response {
 /// extensão conhecida); qualquer outra coisa é o mesmo 404 de sempre,
 /// sem listagem de diretório e sem tocar em caminho fora do diretório.
 /// O nome é o hash do conteúdo, então o cache é imutável por construção.
-async fn serve_media(State(state): State<Arc<AppState>>, Path(file): Path<String>) -> Response {
+async fn serve_media(
+    Extension(state): Extension<Arc<AppState>>,
+    Path(file): Path<String>,
+) -> Response {
     let Some(media) = &state.media else {
         return not_found().await;
     };
@@ -445,7 +620,7 @@ async fn healthz() -> &'static str {
     "ok\n"
 }
 
-async fn home(State(state): State<Arc<AppState>>) -> Response {
+async fn home(Extension(state): Extension<Arc<AppState>>) -> Response {
     let Some(profile) = operator_profile(&state.store) else {
         return unavailable();
     };
@@ -472,7 +647,7 @@ async fn home(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn entry_page(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Path((_collection, slug)): Path<(String, String)>,
 ) -> Response {
@@ -529,7 +704,7 @@ async fn entry_page(
     }
 }
 
-async fn feed_atom(State(state): State<Arc<AppState>>) -> Response {
+async fn feed_atom(Extension(state): Extension<Arc<AppState>>) -> Response {
     let Some(profile) = operator_profile(&state.store) else {
         return unavailable();
     };
@@ -541,7 +716,7 @@ async fn feed_atom(State(state): State<Arc<AppState>>) -> Response {
         .into_response()
 }
 
-async fn feed_json(State(state): State<Arc<AppState>>) -> Response {
+async fn feed_json(Extension(state): Extension<Arc<AppState>>) -> Response {
     let Some(profile) = operator_profile(&state.store) else {
         return unavailable();
     };
@@ -562,7 +737,7 @@ struct WebmentionForm {
 /// POST /webmention: valida, enfileira, responde 202 com a URL de estado.
 /// A verificação da source acontece no worker — nunca bloqueando aqui.
 async fn webmention_receive(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     form: Result<Form<WebmentionForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
     let form = match form {
@@ -603,7 +778,10 @@ async fn webmention_receive(
 }
 
 /// GET /webmention/{id}: estado da verificação enfileirada.
-async fn webmention_status(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+async fn webmention_status(
+    Extension(state): Extension<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
     let item = state.store.queue_item(&id).ok().flatten().filter(|item| {
         item.destination.starts_with("webmention-in:")
             || item.destination.starts_with("webmention-out:")

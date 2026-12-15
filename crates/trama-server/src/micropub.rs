@@ -37,7 +37,7 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Multipart, Query, State};
+use axum::extract::{Extension, Multipart, Query};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
@@ -1114,7 +1114,7 @@ fn micropub_action(
 /// roda antes do parsing — sem token válido nem o corpo é lido
 /// como pedido.
 pub async fn micropub_post(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1163,7 +1163,7 @@ pub async fn micropub_post(
 /// hash); sucesso é `201` com `Location` na URL pública da
 /// mídia, a que o caminho `GET /media/{arquivo}` serve.
 pub async fn micropub_media_upload(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
@@ -1325,7 +1325,7 @@ fn micropub_source(state: &AppState, url: &str) -> Response {
 /// além do Bearer válido, exige o escopo `post:write`, como as
 /// ações do POST.
 pub async fn micropub_query(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<MicropubQuery>,
 ) -> Response {

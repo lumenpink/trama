@@ -36,7 +36,7 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::Extension;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
 use serde_json::Value;
@@ -84,7 +84,7 @@ fn accepted(extra: Option<(&str, &str)>) -> Response {
 
 /// POST /ap/inbox e /ap/shared-inbox.
 pub(crate) async fn inbox(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,

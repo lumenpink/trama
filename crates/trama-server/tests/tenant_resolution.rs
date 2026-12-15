@@ -13,7 +13,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use trama_core::{EntryType, InteractionContext, UniversalEntry, Visibility};
 use trama_identity::SessionSigner;
 use trama_media::MediaStore;
-use trama_server::{router_with_fetcher, router_with_tenants, AdminState, GuardedFetcher, TenantRuntime};
+use trama_server::{
+    router_with_fetcher, router_with_tenants, AdminState, GuardedFetcher, TenantRuntime,
+};
 use trama_storage_sqlite::{ActorProfile, SqliteStore};
 
 const NOW: &str = "2026-12-15T12:00:00Z";
@@ -72,11 +74,7 @@ fn tenant_store(handle: &str, domain: &str, password: &str) -> SqliteStore {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "trama-resolucao-{}-{}",
-        name,
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("trama-resolucao-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -193,8 +191,11 @@ async fn request(
         raw.push_str(body);
     }
     stream.write_all(raw.as_bytes()).await.unwrap();
-    let mut text = String::new();
-    stream.read_to_string(&mut text).await.unwrap();
+    // Bytes, não String: a mídia servida é binária (JPEG) e o
+    // cliente cru precisa atravessá-la sem exigir UTF-8.
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let (head, resp_body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let status: u16 = head
         .split_whitespace()
@@ -276,12 +277,20 @@ async fn dois_tenants_mesmo_processo_sem_mistura() {
     // Home: cada domínio vê a própria casa e o próprio post.
     let home_alfa = request(addr, ALFA, "GET", "/", &[], None).await;
     assert_eq!(home_alfa.status, 200, "{}", home_alfa.body);
-    assert!(home_alfa.body.contains("Casa de alfa"), "{}", home_alfa.body);
+    assert!(
+        home_alfa.body.contains("Casa de alfa"),
+        "{}",
+        home_alfa.body
+    );
     assert!(home_alfa.body.contains("conteúdo só da alfa"));
     assert!(!home_alfa.body.contains("conteúdo só da beta"));
     let home_beta = request(addr, BETA, "GET", "/", &[], None).await;
     assert_eq!(home_beta.status, 200, "{}", home_beta.body);
-    assert!(home_beta.body.contains("Casa de beta"), "{}", home_beta.body);
+    assert!(
+        home_beta.body.contains("Casa de beta"),
+        "{}",
+        home_beta.body
+    );
     assert!(!home_beta.body.contains("conteúdo só da alfa"));
 
     // Página canônica: a nota da alfa não existe no domínio da beta.
@@ -297,10 +306,26 @@ async fn dois_tenants_mesmo_processo_sem_mistura() {
     assert!(!feed.body.contains("nota-da-alfa"), "{}", feed.body);
 
     // Actor AP: o id mora no domínio resolvido.
-    let actor = request(addr, ALFA, "GET", "/ap/actor", &[("Accept", "application/activity+json")], None).await;
+    let actor = request(
+        addr,
+        ALFA,
+        "GET",
+        "/ap/actor",
+        &[("Accept", "application/activity+json")],
+        None,
+    )
+    .await;
     assert_eq!(actor.status, 200, "{}", actor.body);
     assert_eq!(actor.json()["id"], "https://alfa.example/ap/actor");
-    let actor_beta = request(addr, BETA, "GET", "/ap/actor", &[("Accept", "application/activity+json")], None).await;
+    let actor_beta = request(
+        addr,
+        BETA,
+        "GET",
+        "/ap/actor",
+        &[("Accept", "application/activity+json")],
+        None,
+    )
+    .await;
     assert_eq!(actor_beta.json()["id"], "https://beta.example/ap/actor");
 
     // WebFinger: o recurso da alfa resolve na alfa e não na beta.
@@ -327,15 +352,47 @@ async fn dois_tenants_mesmo_processo_sem_mistura() {
     assert_eq!(wf_cruzado.status, 404, "{}", wf_cruzado.body);
 
     // Metadata IndieAuth: o issuer é o do tenant resolvido.
-    let meta_alfa = request(addr, ALFA, "GET", "/.well-known/oauth-authorization-server", &[], None).await;
+    let meta_alfa = request(
+        addr,
+        ALFA,
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(meta_alfa.json()["issuer"], "https://alfa.example");
-    let meta_beta = request(addr, BETA, "GET", "/.well-known/oauth-authorization-server", &[], None).await;
+    let meta_beta = request(
+        addr,
+        BETA,
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(meta_beta.json()["issuer"], "https://beta.example");
 
     // Mídia: o arquivo da alfa é 404 no domínio da beta.
-    let midia = request(addr, ALFA, "GET", &format!("/media/{media_file}"), &[], None).await;
+    let midia = request(
+        addr,
+        ALFA,
+        "GET",
+        &format!("/media/{media_file}"),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(midia.status, 200);
-    let midia_cruzada = request(addr, BETA, "GET", &format!("/media/{media_file}"), &[], None).await;
+    let midia_cruzada = request(
+        addr,
+        BETA,
+        "GET",
+        &format!("/media/{media_file}"),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(midia_cruzada.status, 404);
 }
 
@@ -373,11 +430,27 @@ async fn sessao_e_token_de_um_tenant_nao_valem_no_outro() {
 
     // Sessão: login na alfa abre o painel da alfa…
     let cookie_alfa = login(addr, ALFA, SENHA_ALFA).await;
-    let painel = request(addr, ALFA, "GET", "/admin", &[("Cookie", &cookie_alfa)], None).await;
+    let painel = request(
+        addr,
+        ALFA,
+        "GET",
+        "/admin",
+        &[("Cookie", &cookie_alfa)],
+        None,
+    )
+    .await;
     assert_eq!(painel.status, 200, "{}", painel.body);
     // …mas o mesmo cookie na beta volta para o login (assinatura é
     // do segredo da alfa; a sessão não atravessa).
-    let cruzado = request(addr, BETA, "GET", "/admin", &[("Cookie", &cookie_alfa)], None).await;
+    let cruzado = request(
+        addr,
+        BETA,
+        "GET",
+        "/admin",
+        &[("Cookie", &cookie_alfa)],
+        None,
+    )
+    .await;
     assert_eq!(cruzado.status, 303, "{}", cruzado.body);
     assert_eq!(cruzado.header("location"), Some("/admin/login"));
     // E a senha da alfa não abre a beta.
@@ -470,12 +543,18 @@ async fn micropub_cria_no_tenant_do_host_e_token_nao_cruza() {
     )
     .await;
     assert_eq!(criado.status, 201, "{}", criado.body);
-    let location = criado.header("location").expect("Location da criação").to_string();
+    let location = criado
+        .header("location")
+        .expect("Location da criação")
+        .to_string();
     assert!(
         location.starts_with("https://alfa.example/notes/"),
         "Location devia ser canônica da alfa: {location}"
     );
-    let path = location.strip_prefix("https://alfa.example").unwrap().to_string();
+    let path = location
+        .strip_prefix("https://alfa.example")
+        .unwrap()
+        .to_string();
     let na_alfa = request(addr, ALFA, "GET", &path, &[], None).await;
     assert_eq!(na_alfa.status, 200, "{}", na_alfa.body);
     let na_beta = request(addr, BETA, "GET", &path, &[], None).await;

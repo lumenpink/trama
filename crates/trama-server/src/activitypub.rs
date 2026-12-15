@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Redirect, Response};
 use serde::Deserialize;
@@ -112,7 +112,7 @@ pub(crate) struct WebfingerQuery {
 }
 
 pub(crate) async fn webfinger(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     Query(query): Query<WebfingerQuery>,
 ) -> Response {
     let Some(profile) = ap_profile(&state) else {
@@ -142,7 +142,10 @@ pub(crate) async fn webfinger(
 
 /// `GET /ap/actor`: JSON-LD para o Fediverso, página da operadora para
 /// navegador (redirect para a raiz, onde mora o h-card).
-pub(crate) async fn actor(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub(crate) async fn actor(
+    Extension(state): Extension<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     let Some(profile) = ap_profile(&state) else {
         return unavailable();
     };
@@ -159,7 +162,7 @@ pub(crate) struct OutboxQuery {
 }
 
 pub(crate) async fn outbox(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     Query(query): Query<OutboxQuery>,
 ) -> Response {
     let Some(profile) = ap_profile(&state) else {
@@ -218,7 +221,7 @@ pub(crate) async fn outbox(
     ))
 }
 
-pub(crate) async fn followers(State(state): State<Arc<AppState>>) -> Response {
+pub(crate) async fn followers(Extension(state): Extension<Arc<AppState>>) -> Response {
     let Some(profile) = ap_profile(&state) else {
         return unavailable();
     };
@@ -230,7 +233,7 @@ pub(crate) async fn followers(State(state): State<Arc<AppState>>) -> Response {
     ap_json(followers_document(&profile, total))
 }
 
-pub(crate) async fn following(State(state): State<Arc<AppState>>) -> Response {
+pub(crate) async fn following(Extension(state): Extension<Arc<AppState>>) -> Response {
     let Some(profile) = ap_profile(&state) else {
         return unavailable();
     };
@@ -239,7 +242,7 @@ pub(crate) async fn following(State(state): State<Arc<AppState>>) -> Response {
     ap_json(following_document(&profile, 0))
 }
 
-pub(crate) async fn nodeinfo_wellknown(State(state): State<Arc<AppState>>) -> Response {
+pub(crate) async fn nodeinfo_wellknown(Extension(state): Extension<Arc<AppState>>) -> Response {
     let Some(profile) = ap_profile(&state) else {
         return unavailable();
     };
@@ -253,7 +256,9 @@ pub(crate) async fn nodeinfo_wellknown(State(state): State<Arc<AppState>>) -> Re
         .into_response()
 }
 
-pub(crate) async fn nodeinfo_document_route(State(state): State<Arc<AppState>>) -> Response {
+pub(crate) async fn nodeinfo_document_route(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Response {
     let Some(profile) = ap_profile(&state) else {
         return unavailable();
     };

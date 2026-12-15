@@ -194,7 +194,7 @@ domínio inteiro.
 
 ```sh
 export TRAMA_TENANTS_DIR=/srv/trama/tenants
-export TRAMA_TENANT=trama.2lp.in   # só é preciso com mais de um tenant
+export TRAMA_TENANT=trama.2lp.in   # tenant dos comandos de uma vez e do laço periódico
 trama-server
 ```
 
@@ -209,14 +209,27 @@ Regras do modo:
   `media/` ou `secrets/`, handle vazio, nome que não é domínio)
   derruba a partida com erro que nomeia a pasta e o problema.
   Nada é ignorado em silêncio.
-- Sem `TRAMA_TENANT`, o tenant servido é o único da raiz; com
-  mais de um e nenhuma escolha, a partida recusa listando os
-  domínios. (Servir vários domínios no mesmo processo, resolvendo
-  por requisição, é a fatia seguinte do ADR-007.)
+- No modo servidor, o processo serve **todos** os domínios da
+  raiz de uma vez, resolvendo cada requisição pelo `Host`
+  (SPEC-021): painel, IndieAuth, Micropub, Webmention,
+  ActivityPub e mídia de um domínio não enxergam os dos outros —
+  banco, segredos, sessões e tokens são os de cada pasta. Pedido
+  com `Host` fora da raiz é **404 nomeado** (nomeia o domínio e
+  não serve conteúdo de ninguém); `GET /healthz` é do processo e
+  responde com qualquer `Host`. O estado por tenant se consulta
+  no painel de cada domínio (`/admin/health`, com o `Host` dele).
+- `TRAMA_TENANT` não escolhe mais "o servido": nomeia o tenant
+  dos **comandos de uma vez** (`--send-webmentions`,
+  `--deliver-ap`, `--process-*`, `--upload-media`) e do **laço
+  periódico** das filas. Com vários tenants e nenhuma escolha,
+  os comandos recusam listando os domínios, e o servidor sobe
+  com o laço periódico desligado (aviso na partida) — iterar os
+  tenants no laço é fatia própria do ADR-007 (#53).
 - Os modos são excludentes: `TRAMA_TENANTS_DIR` combinada com
   `TRAMA_DB` ou `TRAMA_SECRETS_DIR` é erro de configuração
   ambígua. `TRAMA_MEDIA_DIR` segue valendo como sobrescrita
-  pontual da mídia nos dois modos.
+  pontual da mídia no modo de um domínio só e nos comandos de
+  uma vez.
 - Backup e migração, neste modo, são por pasta de tenant: os
   três itens da seção 5 moram juntos dentro dela.
 

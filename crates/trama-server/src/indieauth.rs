@@ -18,7 +18,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Redirect, Response};
 use serde::Deserialize;
@@ -78,7 +78,7 @@ pub(crate) fn authorization_server_metadata(profile: &OperatorProfile) -> serde_
 /// `GET /.well-known/oauth-authorization-server`: sem perfil
 /// configurado, o mesmo 503 das demais rotas (não há issuer).
 pub(crate) async fn oauth_authorization_server_metadata(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
 ) -> Response {
     let Some(profile) = operator_profile(&state.store) else {
         return unavailable();
@@ -442,7 +442,7 @@ fn redirect_back(request: &AuthorizeRequest, params: &[(&str, &str)]) -> Respons
 /// `GET /auth/authorize`: valida o pedido, garante a sessão (login
 /// com volta) e mostra o consentimento.
 pub(crate) async fn authorize_page(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<AuthorizeQuery>,
 ) -> Response {
@@ -565,7 +565,7 @@ fn form_from_body(body: &str) -> AuthorizeForm {
 /// confere o CSRF da sessão e só então nega com redirect ou emite o
 /// código com os escopos consentidos.
 pub(crate) async fn authorize_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -694,7 +694,7 @@ fn oauth_server_error() -> Response {
 /// escopo (fluxo de identidade), responde só o `me` e nenhum token
 /// nasce.
 pub(crate) async fn token_exchange(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     body: axum::body::Bytes,
 ) -> Response {
     let Some(profile) = operator_profile(&state.store) else {
@@ -769,7 +769,7 @@ pub(crate) async fn token_exchange(
 /// passam pela mesma régua. Verificação não exige escopo: ela é a
 /// ferramenta de quem confere, não uma operação.
 pub(crate) async fn token_verify(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
     let Some(profile) = operator_profile(&state.store) else {

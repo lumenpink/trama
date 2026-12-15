@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Form, Multipart, Path, Query, State};
+use axum::extract::{Extension, Form, Multipart, Path, Query};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use rand::rngs::OsRng;
@@ -226,7 +226,7 @@ fn valid_login_next(next: Option<&str>) -> Option<&str> {
 }
 
 pub async fn login_page(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     Query(query): Query<LoginQuery>,
 ) -> Response {
     let Some(_admin) = &state.admin else {
@@ -282,7 +282,7 @@ pub struct LoginForm {
 }
 
 pub async fn login_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
@@ -346,7 +346,7 @@ pub struct CsrfForm {
 }
 
 pub async fn logout(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<CsrfForm>,
 ) -> Response {
@@ -368,7 +368,7 @@ pub async fn logout(
 
 // ---- Painel e compositor --------------------------------------------------
 
-pub async fn dashboard(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub async fn dashboard(Extension(state): Extension<Arc<AppState>>, headers: HeaderMap) -> Response {
     let (admin, token) = match require_auth(&state, &headers) {
         Ok(pair) => pair,
         Err(response) => return response,
@@ -560,7 +560,7 @@ fn entry_form(
 }
 
 pub async fn compose_page(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -660,7 +660,7 @@ fn draft_from_form(form: &EntryForm) -> Result<EntryDraft, String> {
 }
 
 pub async fn compose_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<EntryForm>,
 ) -> Response {
@@ -720,7 +720,7 @@ pub async fn compose_submit(
 /// pré-preenchida. Sessão e CSRF como qualquer ação do painel; sem
 /// diretório de mídia configurado, erro fechado.
 pub async fn media_upload(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
@@ -850,7 +850,7 @@ fn form_from_entry(entry: &UniversalEntry) -> EntryForm {
 }
 
 pub async fn edit_page(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
@@ -874,7 +874,7 @@ pub async fn edit_page(
 }
 
 pub async fn edit_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Path(slug): Path<String>,
     Form(form): Form<EntryForm>,
@@ -943,7 +943,7 @@ pub struct DeleteForm {
 }
 
 pub async fn delete_submit(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Path(slug): Path<String>,
     Form(form): Form<DeleteForm>,
@@ -1061,7 +1061,7 @@ fn reaction_item(
 }
 
 pub async fn inbox_general(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -1113,7 +1113,7 @@ pub async fn inbox_general(
 }
 
 pub async fn inbox_entry(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Path(entry_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
@@ -1189,7 +1189,7 @@ pub struct ReplyForm {
 /// pelo reply routing do #10 — nunca pelo caminho genérico de
 /// publicação, que cruzaria a rede de origem.
 pub async fn reaction_reply(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Path(reaction_id): Path<String>,
     Form(form): Form<ReplyForm>,
@@ -1308,7 +1308,7 @@ pub struct ReactionDeleteForm {
 }
 
 pub async fn reaction_delete(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Path(reaction_id): Path<String>,
     Form(form): Form<ReactionDeleteForm>,
@@ -1354,7 +1354,10 @@ pub async fn reaction_delete(
 
 // ---- Saúde da federação ---------------------------------------------------
 
-pub async fn health_page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub async fn health_page(
+    Extension(state): Extension<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     let (admin, token) = match require_auth(&state, &headers) {
         Ok(pair) => pair,
         Err(response) => return response,
@@ -1422,7 +1425,7 @@ pub async fn health_page(State(state): State<Arc<AppState>>, headers: HeaderMap)
 }
 
 pub async fn queue_retry(
-    State(state): State<Arc<AppState>>,
+    Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Form(form): Form<CsrfForm>,
