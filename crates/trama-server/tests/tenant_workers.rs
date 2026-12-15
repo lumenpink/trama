@@ -240,8 +240,18 @@ async fn ciclo_processa_as_filas_dos_dois_tenants() {
     drop(captured);
 
     // Cada reação caiu no banco do próprio tenant — nada cruzou.
-    assert_eq!(alfa.reactions_for_entry("id-ola-alfa.example").unwrap().len(), 1);
-    assert_eq!(beta.reactions_for_entry("id-ola-beta.example").unwrap().len(), 1);
+    assert_eq!(
+        alfa.reactions_for_entry("id-ola-alfa.example")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        beta.reactions_for_entry("id-ola-beta.example")
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(alfa
         .reactions_for_entry("id-ola-beta.example")
         .unwrap()
@@ -260,7 +270,8 @@ async fn falha_num_tenant_registra_o_dominio_e_nao_bloqueia_o_outro() {
     let dir = temp_dir("alfa-quebrada");
     let db_path = dir.join("trama.db");
     let alfa = SqliteStore::open(&db_path).unwrap();
-    alfa.save_actor_profile(&profile("alfa", ALFA, None)).unwrap();
+    alfa.save_actor_profile(&profile("alfa", ALFA, None))
+        .unwrap();
     alfa.save_entry(&entry(ALFA)).unwrap();
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -294,7 +305,12 @@ async fn falha_num_tenant_registra_o_dominio_e_nao_bloqueia_o_outro() {
     assert_eq!(beta_pass.domain, BETA);
     assert_eq!(beta_pass.webmention.len(), 1);
     assert_eq!(beta_pass.webmention[0].1, Outcome::ReactionStored);
-    assert_eq!(beta.reactions_for_entry("id-ola-beta.example").unwrap().len(), 1);
+    assert_eq!(
+        beta.reactions_for_entry("id-ola-beta.example")
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]

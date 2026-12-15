@@ -98,17 +98,18 @@ async fn process_tenant(
             error: error.to_string(),
         });
     }
-    let webmention = process_due(
-        &tenant.store,
-        fetcher,
-        now,
-        now_unix,
-        "webmention-worker",
-    )
-    .await;
+    let webmention = process_due(&tenant.store, fetcher, now, now_unix, "webmention-worker").await;
     let activitypub = match &tenant.signer {
         Some(signer) => {
-            process_ap_due(&tenant.store, fetcher, Some(signer), now, now_unix, "ap-worker").await
+            process_ap_due(
+                &tenant.store,
+                fetcher,
+                Some(signer),
+                now,
+                now_unix,
+                "ap-worker",
+            )
+            .await
         }
         None => Vec::new(),
     };

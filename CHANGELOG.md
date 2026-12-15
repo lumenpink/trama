@@ -8,6 +8,20 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Laços de fundo iterando os tenants (#53, SPEC-022; terceira
+  fatia do ADR-007): no modo condomínio, o laço periódico das
+  filas (webmention de entrada e saída, entrega ActivityPub)
+  itera **todos** os tenants da raiz, um de cada vez, reusando os
+  processadores e as filas que já vivem no banco de cada um —
+  nenhuma fila nova, nenhum escalonador. A passagem de cada
+  tenant abre com a consulta de saúde da própria fila
+  (`queue_counts`, a mesma da página de saúde do painel): fila
+  quebrada vira falha registrada com o domínio, impressa pelo
+  laço, sem impedir a passagem dos demais no mesmo ciclo.
+  `TRAMA_TENANT` deixa de escolher o tenant do laço e passa a
+  nomear só os comandos de uma vez (nome explícito segue
+  validado na partida); sem raiz de tenants, o laço de um tenant
+  só é o histórico, intocado.
 - Resolução de tenant pelo domínio (#52, SPEC-021; segunda fatia
   do ADR-007): com a raiz de tenants configurada, o processo serve
   todos os domínios de uma vez e um middleware resolve cada
