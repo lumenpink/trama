@@ -39,7 +39,20 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_6,
     MIGRATION_7,
     MIGRATION_8,
+    MIGRATION_9,
 ];
+
+/// IndieAuth (ticket #30, SPEC-014): o access token emitido pelo
+/// token endpoint mora no mesmo cofre dos tokens de API, então a
+/// tabela ganha a procedência: `origin` diz quem emitiu (`api`, a
+/// CLI da operadora — o default que as linhas existentes recebem —
+/// ou `indieauth`) e `client_id` guarda a URL do cliente IndieAuth
+/// (NULL para token de API). Coluna nova com default constante:
+/// nenhuma linha existente é reescrita.
+const MIGRATION_9: &str = r#"
+ALTER TABLE api_tokens ADD COLUMN origin TEXT NOT NULL DEFAULT 'api';
+ALTER TABLE api_tokens ADD COLUMN client_id TEXT;
+"#;
 
 /// IndieAuth (ticket #29, SPEC-013): códigos de autorização do
 /// endpoint de autorização. Só o SHA-256 do código mora no banco

@@ -55,8 +55,8 @@ pub use password::{change_password, set_initial_password, verify_password};
 pub use session::SessionSigner;
 pub use setup::{rotate_ap_key, setup, IdentitySetup, RotationOutcome, SetupOutcome};
 pub use tokens::{
-    authenticate_api_token, create_api_token, list_api_tokens, revoke_api_token, ApiTokenInfo,
-    CreatedToken,
+    authenticate_api_token, create_api_token, create_indieauth_token, list_api_tokens,
+    revoke_api_token, ApiTokenInfo, CreatedToken,
 };
 
 use trama_core::CoreError;

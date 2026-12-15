@@ -19,7 +19,11 @@
 //! RFC 8414. Endpoint de autorização (ticket #29, SPEC-013): `GET`/
 //! `POST /auth/authorize` com login reaproveitado do cliente web,
 //! consentimento, PKCE S256 obrigatório e `redirect_uri` validado
-//! contra o declarado pelo cliente. A troca do código é do #30.
+//! contra o declarado pelo cliente. Token endpoint (ticket #30,
+//! SPEC-014): `POST /auth/token` troca o código por access token no
+//! mesmo cofre dos tokens de API (origem e cliente marcados,
+//! migração 9) — ou só pelo `me`, no fluxo de identidade — e
+//! `GET /auth/token` verifica um Bearer para servidores de recurso.
 //!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
@@ -235,6 +239,10 @@ fn router_full(
         .route(
             trama_adapter_indieweb::AUTHORIZATION_ENDPOINT_PATH,
             get(indieauth::authorize_page).post(indieauth::authorize_submit),
+        )
+        .route(
+            trama_adapter_indieweb::TOKEN_ENDPOINT_PATH,
+            get(indieauth::token_verify).post(indieauth::token_exchange),
         )
         .route("/.well-known/webfinger", get(activitypub::webfinger))
         .route(

@@ -336,6 +336,8 @@ fn token_revogado_nao_autentica() {
         created_at: "2026-12-13T12:00:00Z".to_string(),
         last_used_at: None,
         revoked_at: None,
+        origin: "api".to_string(),
+        client_id: None,
     };
     store.create_api_token(&token).unwrap();
     let auth = store
@@ -343,6 +345,8 @@ fn token_revogado_nao_autentica() {
         .unwrap()
         .unwrap();
     assert_eq!(auth.scopes, vec!["post:write".to_string()]);
+    assert_eq!(auth.origin, "api");
+    assert!(auth.client_id.is_none());
 
     assert!(store
         .revoke_api_token("t1", "2026-12-13T13:00:00Z")
@@ -488,13 +492,13 @@ fn banco_em_arquivo_persiste_e_migra_uma_vez() {
 
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 8);
+        assert_eq!(store.schema_version().unwrap(), 9);
         store.save_entry(&entrada("e1", "nota")).unwrap();
     }
     {
         // Reabrir não reaplica migração nem perde dado.
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 8);
+        assert_eq!(store.schema_version().unwrap(), 9);
         assert!(store.entry_by_id("e1").unwrap().is_some());
     }
     let _ = std::fs::remove_dir_all(&dir);
