@@ -65,6 +65,23 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `docs/OPERACAO.md` ganha a seção de IndieAuth: como um cliente
   se autentica, os escopos, a revogação pela CLI e a prova viva
   pendente.
+- Micropub — endpoint, descoberta e criação de note/article (#40,
+  SPEC-016): a primeira rota de API com operação do Trama. A home
+  anuncia `rel="micropub"` no `Link` header combinado e na tag
+  `<link>`, com o caminho (`/micropub`) na fonte única do adapter.
+  `POST /micropub` cria note e article por form-encoded
+  (`h=entry`, `name`, `content`, `category[]`) e por JSON
+  (`h-entry` com `properties`), atrás da régua `api_auth` com
+  escopo `post:write` (sem token 401, sem escopo 403), respondendo
+  `201` com `Location` da URL canônica e erros no formato
+  Micropub/OAuth. `GET /micropub?q=config` responde a configuração
+  ainda sem `media-endpoint` (ele é do #41); consulta sem suporte
+  é erro nomeado. A criação passa pelo miolo extraído do
+  compositor do painel (`compose::create_entry` sobre
+  `EntryDraft`): mesma validação do core, mesma persistência e
+  mesma fila de sindicação/federação para as duas portas — o
+  painel passa a criar pelo mesmo caminho, sem mudar de
+  comportamento.
 
 ## [0.1.0] — 2026-12-13
 

@@ -232,22 +232,31 @@ async fn cria_note_por_form_e_aparece_como_a_do_painel() {
     .await;
     assert_eq!(created.status, 201, "{}", created.body);
     let location = created.header("location").expect("201 sem Location");
-    assert_eq!(
-        location,
-        format!("{BASE}/notes/primeira-nota-via-micropub")
-    );
+    assert_eq!(location, format!("{BASE}/notes/primeira-nota-via-micropub"));
 
     // Página canônica, home e feed enxergam a nota como a do painel.
     let page = get(addr, path_of(location)).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert!(page.body.contains("Primeira nota via Micropub"), "{}", page.body);
+    assert!(
+        page.body.contains("Primeira nota via Micropub"),
+        "{}",
+        page.body
+    );
     assert!(page.body.contains("h-entry"), "{}", page.body);
 
     let home = get(addr, "/").await;
-    assert!(home.body.contains("Primeira nota via Micropub"), "{}", home.body);
+    assert!(
+        home.body.contains("Primeira nota via Micropub"),
+        "{}",
+        home.body
+    );
 
     let feed = get(addr, "/feed.json").await;
-    assert!(feed.body.contains("Primeira nota via Micropub"), "{}", feed.body);
+    assert!(
+        feed.body.contains("Primeira nota via Micropub"),
+        "{}",
+        feed.body
+    );
 
     // E o miolo é o mesmo: tags e tipo nasceram no banco.
     let entries = store.recent_entries(10).unwrap();
@@ -306,7 +315,11 @@ async fn cria_note_por_json() {
 
     let page = get(addr, path_of(location)).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert!(page.body.contains("Nota JSON via Micropub"), "{}", page.body);
+    assert!(
+        page.body.contains("Nota JSON via Micropub"),
+        "{}",
+        page.body
+    );
 
     let entries = store.recent_entries(10).unwrap();
     assert_eq!(entries.len(), 1);
@@ -416,7 +429,15 @@ async fn q_config_responde_sem_media_endpoint() {
     let token = indieauth_token(&store, &["post:write"]);
     let addr = serve(store).await;
 
-    let result = request(addr, "GET", "/micropub?q=config", Some(&bearer(&token)), None, "").await;
+    let result = request(
+        addr,
+        "GET",
+        "/micropub?q=config",
+        Some(&bearer(&token)),
+        None,
+        "",
+    )
+    .await;
     assert_eq!(result.status, 200, "{}", result.body);
     let json = result.json();
     assert!(
@@ -433,7 +454,15 @@ async fn q_sem_suporte_e_erro_nomeado() {
     let token = indieauth_token(&store, &["post:write"]);
     let addr = serve(store).await;
 
-    let result = request(addr, "GET", "/micropub?q=source", Some(&bearer(&token)), None, "").await;
+    let result = request(
+        addr,
+        "GET",
+        "/micropub?q=source",
+        Some(&bearer(&token)),
+        None,
+        "",
+    )
+    .await;
     assert_eq!(result.status, 400, "{}", result.body);
     assert_eq!(result.json()["error"], "invalid_request");
 }
