@@ -26,6 +26,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   resgate (`trama_identity::redeem_auth_code`: consome na primeira
   tentativa, confere expiração, vínculo e PKCE) nasce pronta para o
   token endpoint do #30.
+- Endpoint de autorização IndieAuth aprovado com a pilha IndieAuth
+  em 2026-12-15.
 
 ## [0.1.0] — 2026-12-13
 
