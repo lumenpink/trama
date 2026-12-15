@@ -87,6 +87,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   mesma fila de sindicação/federação para as duas portas — o
   painel passa a criar pelo mesmo caminho, sem mudar de
   comportamento.
+- Endpoint Micropub, descoberta e criação aprovados com a pilha
+  Micropub em 2026-12-15.
 
 ## [0.1.0] — 2026-12-13
 
