@@ -150,6 +150,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   decidia. Duas famílias de interação no mesmo pedido são
   conflito `400 invalid_request` sem criar nada. O `q=config`
   anuncia os quatro tipos em `post-types`.
+- Reações próprias via Micropub aprovadas com a pilha Micropub
+  em 2026-12-15.
 
 ## [0.1.0] — 2026-12-13
 
