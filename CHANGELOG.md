@@ -15,6 +15,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   RFC 8414 (issuer da instância, `response_types_supported: ["code"]`,
   PKCE S256, escopos do ADR-005). Os fluxos dos endpoints são os
   tickets #29 e #30.
+- Descoberta e metadata IndieAuth aprovadas com a pilha IndieAuth
+  em 2026-12-15.
 
 ## [0.1.0] — 2026-12-13
 
