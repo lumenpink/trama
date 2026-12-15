@@ -87,6 +87,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   mesma fila de sindicação/federação para as duas portas — o
   painel passa a criar pelo mesmo caminho, sem mudar de
   comportamento.
+- Endpoint Micropub, descoberta e criação aprovados com a pilha
+  Micropub em 2026-12-15.
 - Micropub — endpoint de mídia e posts com foto (#41, SPEC-017;
   PR empilhado sobre o #40): `POST /micropub/media` recebe o
   arquivo no campo `file`, atrás da régua `api_auth` com escopo
@@ -105,6 +107,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `compose::create_entry` das fotos do painel, com o alt por
   imagem barrado pelo validador do core quando falta (`400`,
   nada criado).
+- Endpoint de mídia Micropub e posts com foto aprovados com a
+  pilha Micropub em 2026-12-15.
 - Micropub — update, delete/undelete e `q=source` (#42, SPEC-018;
   PR empilhado sobre o #41): o `POST /micropub` despacha por
   `action` — `update` (replace/add/delete de `name`, `content`,
@@ -128,6 +132,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   sempre), exigindo `post:write` como as ações; post excluído é
   erro nomeado, não representação — o tombstone é registro
   interno, e quem age sobre ele tem o `undelete`.
+- Update, delete/undelete e `q=source` do Micropub aprovados com
+  a pilha Micropub em 2026-12-15.
 - Micropub — reações próprias (#43, SPEC-019; PR empilhado sobre
   o #42): o `POST /micropub` cria reply, like, repost e bookmark
   a partir de `in-reply-to`, `like-of`, `repost-of` e
