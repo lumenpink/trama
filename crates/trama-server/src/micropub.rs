@@ -25,9 +25,14 @@
 //! (`compose::soft_delete_entry`), restaurar no espelho do
 //! storage (`restore_entry`). O `q=source` devolve a
 //! representação de origem do post vivo, atrás de `post:write`.
-//! Criar interações (reply/like/repost/bookmark) é do #43 — o
-//! que não é desta casa é recusado com erro nomeado, nunca
-//! fingido.
+//!
+//! Reações próprias (ticket #43, SPEC-019): as propriedades
+//! `in-reply-to`, `like-of`, `repost-of` e `bookmark-of` viram
+//! o `InteractionContext` do rascunho e mandam no tipo da
+//! entrada — reply, like, repost e bookmark nascem pelo mesmo
+//! `create_entry`, com a validação e os efeitos do painel
+//! (webmention de saída para os alvos; Create/Like/Announce
+//! AP; bookmark sem federação, como o adapter já decide).
 
 use std::sync::Arc;
 
@@ -37,7 +42,8 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use trama_core::{
-    EntryType, EntryValidator, MediaAttachment, MediaKind, UniversalEntry, Visibility,
+    EntryType, EntryValidator, InteractionContext, MediaAttachment, MediaKind, UniversalEntry,
+    Visibility,
 };
 use trama_media::MediaError;
 
@@ -116,11 +122,116 @@ impl PhotoInput {
     }
 }
 
+/// A família de interação declarada por uma propriedade
+/// Micropub (#43): cada uma escolhe um tipo de entrada e um
+/// campo do `InteractionContext`, como o tipo escolhido no
+/// compositor do painel manda o alvo para o campo certo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InteractionFamily {
+    Reply,
+    Like,
+    Repost,
+    Bookmark,
+}
+
+/// As propriedades de interação do pedido: as famílias
+/// declaradas (a presença conta mesmo com valor vazio — é ela
+/// que faz um `like-of=` vazio ser um like sem alvo para o
+/// validador recusar, e não uma nota comum) e os alvos de cada
+/// uma, na ordem do pedido.
+#[derive(Default)]
+struct InteractionInput {
+    families: Vec<InteractionFamily>,
+    reply_to: Vec<String>,
+    like_of: Vec<String>,
+    repost_of: Vec<String>,
+    bookmark_of: Vec<String>,
+}
+
+impl InteractionInput {
+    fn declare(&mut self, family: InteractionFamily, value: String) {
+        if !self.families.contains(&family) {
+            self.families.push(family);
+        }
+        match family {
+            InteractionFamily::Reply => self.reply_to.push(value),
+            InteractionFamily::Like => self.like_of.push(value),
+            InteractionFamily::Repost => self.repost_of.push(value),
+            InteractionFamily::Bookmark => self.bookmark_of.push(value),
+        }
+    }
+
+    /// O tipo e o contexto que o pedido declara. Sem interação,
+    /// valem as convenções de sempre (foto pelo anexo, article
+    /// pelo `name`, note senão). Com uma família, **ela** manda
+    /// no tipo — reply com `name` continua reply, like com
+    /// `content` continua like — e os alvos vão limpos (aparados,
+    /// sem vazios) para o campo dela; família declarada sem
+    /// nenhum alvo utilizável mantém a lista vazia, e quem
+    /// recusa é o validador do core. Duas famílias no mesmo
+    /// pedido são conflito nomeado: uma entrada tem um tipo só,
+    /// e escolher uma em silêncio descartaria a outra reação.
+    fn into_draft(
+        self,
+        has_attachments: bool,
+        has_title: bool,
+    ) -> Result<(EntryType, InteractionContext), String> {
+        fn clean(targets: Vec<String>) -> Vec<String> {
+            targets
+                .into_iter()
+                .map(|target| target.trim().to_string())
+                .filter(|target| !target.is_empty())
+                .collect()
+        }
+        match self.families.len() {
+            0 => {
+                let entry_type = if has_attachments {
+                    EntryType::Photo
+                } else if has_title {
+                    EntryType::Article
+                } else {
+                    EntryType::Note
+                };
+                Ok((entry_type, InteractionContext::default()))
+            }
+            1 => {
+                let mut interaction = InteractionContext::default();
+                let entry_type = match self.families[0] {
+                    InteractionFamily::Reply => {
+                        interaction.in_reply_to = clean(self.reply_to);
+                        EntryType::Reply
+                    }
+                    InteractionFamily::Like => {
+                        interaction.like_of = clean(self.like_of);
+                        EntryType::Like
+                    }
+                    InteractionFamily::Repost => {
+                        interaction.repost_of = clean(self.repost_of);
+                        EntryType::Repost
+                    }
+                    InteractionFamily::Bookmark => {
+                        interaction.bookmark_of = clean(self.bookmark_of);
+                        EntryType::Bookmark
+                    }
+                };
+                Ok((entry_type, interaction))
+            }
+            _ => Err(
+                "mais de uma propriedade de interação no mesmo pedido \
+                 (in-reply-to, like-of, repost-of, bookmark-of): \
+                 declare uma reação por vez"
+                    .to_string(),
+            ),
+        }
+    }
+}
+
 /// Rascunho a partir dos campos já extraídos do pedido, qualquer
 /// que seja o formato de entrada: `name` não vazio faz article,
 /// sem `name` é note — a convenção da própria spec Micropub. Foto
 /// declarada faz `photo`: é ela quem define o tipo, como o `name`
-/// define o article.
+/// define o article. Propriedade de interação (#43) passa por
+/// cima das duas: é ela quem define o tipo.
 #[derive(Default)]
 struct MicropubFields {
     name: Option<String>,
@@ -130,6 +241,7 @@ struct MicropubFields {
     published: Option<String>,
     visibility: Option<String>,
     photos: Vec<PhotoInput>,
+    interaction: InteractionInput,
 }
 
 fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
@@ -143,13 +255,10 @@ fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
         .filter(|photo| !photo.url.trim().is_empty())
         .map(PhotoInput::into_attachment)
         .collect();
-    let entry_type = if !attachments.is_empty() {
-        EntryType::Photo
-    } else if title.is_some() {
-        EntryType::Article
-    } else {
-        EntryType::Note
-    };
+    let (entry_type, interaction) =
+        fields
+            .interaction
+            .into_draft(!attachments.is_empty(), title.is_some())?;
     let visibility = match fields.visibility.as_deref().map(str::trim) {
         Some(value) if !value.is_empty() => parse_visibility(value)?,
         _ => Visibility::Public,
@@ -169,7 +278,7 @@ fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
             .filter(|tag| !tag.is_empty())
             .collect(),
         attachments,
-        interaction: Default::default(),
+        interaction,
         visibility,
         draft: false,
         published_at: fields
@@ -192,7 +301,9 @@ fn form_pairs(body: &[u8]) -> Vec<(String, String)> {
 /// repetido (e `category` repetido, que clientes simples também
 /// mandam), `published`, `visibility`, `photo`/`photo[]` com a
 /// URL de cada foto e `photo_alt` com o alt de cada uma, na mesma
-/// ordem.
+/// ordem. As propriedades de interação (#43) são os campos
+/// `in-reply-to`, `like-of`, `repost-of` e `bookmark-of`,
+/// repetíveis para vários alvos da mesma família.
 fn draft_from_form(pairs: &[(String, String)]) -> Result<EntryDraft, String> {
     let mut fields = MicropubFields::default();
     let mut h: Option<String> = None;
@@ -210,6 +321,18 @@ fn draft_from_form(pairs: &[(String, String)]) -> Result<EntryDraft, String> {
             "visibility" => fields.visibility = Some(value),
             "photo[]" | "photo" => photo_urls.push(value),
             "photo_alt" => photo_alts.push(value),
+            "in-reply-to" | "in-reply-to[]" => {
+                fields.interaction.declare(InteractionFamily::Reply, value)
+            }
+            "like-of" | "like-of[]" => {
+                fields.interaction.declare(InteractionFamily::Like, value)
+            }
+            "repost-of" | "repost-of[]" => {
+                fields.interaction.declare(InteractionFamily::Repost, value)
+            }
+            "bookmark-of" | "bookmark-of[]" => {
+                fields.interaction.declare(InteractionFamily::Bookmark, value)
+            }
             // `access_token` no corpo é a alternativa da spec ao
             // header; a régua da casa é header-only (SPEC-015) e o
             // campo é ignorado como qualquer outro desconhecido.
@@ -312,7 +435,7 @@ fn draft_from_json(value: &serde_json::Value) -> Result<EntryDraft, String> {
         .get("properties")
         .and_then(serde_json::Value::as_object)
         .unwrap_or(&empty);
-    let fields = MicropubFields {
+    let mut fields = MicropubFields {
         name: property_first(properties, "name"),
         content: property_first(properties, "content"),
         summary: property_first(properties, "summary"),
@@ -326,7 +449,27 @@ fn draft_from_json(value: &serde_json::Value) -> Result<EntryDraft, String> {
             .into_iter()
             .filter_map(photo_from_json)
             .collect(),
+        interaction: InteractionInput::default(),
     };
+    // Interações (#43): a presença da chave declara a família
+    // (mesmo com a lista vazia ou só com valores vazios — quem
+    // recusa a reação sem alvo é o validador), e cada valor
+    // textual é um alvo dela.
+    for (key, family) in [
+        ("in-reply-to", InteractionFamily::Reply),
+        ("like-of", InteractionFamily::Like),
+        ("repost-of", InteractionFamily::Repost),
+        ("bookmark-of", InteractionFamily::Bookmark),
+    ] {
+        if properties.contains_key(key) {
+            fields.interaction.declare(family, String::new());
+            for value in property_list(properties, key) {
+                if let Some(text) = property_text(value) {
+                    fields.interaction.declare(family, text);
+                }
+            }
+        }
+    }
     fields_to_draft(fields)
 }
 
@@ -1227,6 +1370,26 @@ pub async fn micropub_query(
                         "type": "photo",
                         "name": "Foto",
                         "properties": ["photo", "content", "category", "published", "visibility"],
+                    },
+                    {
+                        "type": "reply",
+                        "name": "Resposta",
+                        "properties": ["in-reply-to", "content", "name", "category", "published", "visibility"],
+                    },
+                    {
+                        "type": "like",
+                        "name": "Curtida",
+                        "properties": ["like-of", "category", "published", "visibility"],
+                    },
+                    {
+                        "type": "repost",
+                        "name": "Repost",
+                        "properties": ["repost-of", "category", "published", "visibility"],
+                    },
+                    {
+                        "type": "bookmark",
+                        "name": "Favorito",
+                        "properties": ["bookmark-of", "name", "category", "published", "visibility"],
                     },
                 ],
             });

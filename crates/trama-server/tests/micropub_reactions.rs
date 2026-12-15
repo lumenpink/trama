@@ -546,21 +546,21 @@ async fn varios_alvos_da_mesma_familia_sao_preservados() {
         entries[0].interaction.like_of,
         vec![one.to_string(), two.to_string()]
     );
-    // Um item de webmention por alvo.
+    // Um item de webmention por alvo (a leitura da fila é do
+    // mais novo para o mais antigo; o que importa é o conjunto).
     let queue = queue_of(&store, &entries[0].id);
-    let destinations: Vec<&str> = queue
+    let mut destinations: Vec<String> = queue
         .iter()
         .filter(|item| item.protocol == Protocol::IndieWeb)
-        .map(|item| item.destination.as_str())
+        .map(|item| item.destination.clone())
         .collect();
-    assert_eq!(
-        destinations,
-        vec![
-            format!("webmention-out:{one}"),
-            format!("webmention-out:{two}")
-        ],
-        "{queue:?}"
-    );
+    destinations.sort();
+    let mut expected = vec![
+        format!("webmention-out:{one}"),
+        format!("webmention-out:{two}"),
+    ];
+    expected.sort();
+    assert_eq!(destinations, expected, "{queue:?}");
 }
 
 #[tokio::test]
