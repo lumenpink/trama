@@ -1,3 +1,8 @@
 # Manifesto declarativo de entrega contínua (CD)
 [artifacts]
 # Distribuição de artefatos genéricos no Cloudflare R2
+
+[services]
+stack = "trama"
+node = "obitwo"
+healthz = "https://trama.2lp.in/healthz"
