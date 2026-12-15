@@ -18,11 +18,7 @@ use trama_storage_sqlite::{ActorProfile, SqliteStore};
 const NOW: &str = "2026-12-15T12:00:00Z";
 
 fn temp_root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "trama-tenants-{}-{}",
-        name,
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("trama-tenants-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -140,7 +136,8 @@ fn arquivo_solto_na_raiz_nao_e_tenant() {
 /// que nomeia a pasta do tenant e o problema.
 #[test]
 fn tenant_malformado_e_erro_nomeado() {
-    let casos: Vec<(&str, Box<dyn Fn(&Path)>, &str)> = vec![
+    type Quebra = Box<dyn Fn(&Path)>;
+    let casos: Vec<(&str, Quebra, &str)> = vec![
         (
             "sem-tenant-toml",
             Box::new(|dir| {
@@ -236,16 +233,17 @@ fn nome_de_pasta_invalido_e_erro_nomeado() {
     // Pasta sem ponto não é domínio: é erro, não pasta pulada.
     make_tenant(&root, "semdominio", "casa");
     let erro = discover_tenants(&root).unwrap_err().to_string();
-    assert!(erro.contains("semdominio"), "erro devia nomear a pasta: {erro}");
+    assert!(
+        erro.contains("semdominio"),
+        "erro devia nomear a pasta: {erro}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn raiz_inexistente_e_raiz_vazia_sao_erros_nomeados() {
-    let inexistente = std::env::temp_dir().join(format!(
-        "trama-tenants-inexistente-{}",
-        std::process::id()
-    ));
+    let inexistente =
+        std::env::temp_dir().join(format!("trama-tenants-inexistente-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&inexistente);
     let erro = discover_tenants(&inexistente).unwrap_err().to_string();
     assert!(
@@ -268,9 +266,14 @@ fn selecao_do_tenant_servido() {
     make_tenant(&root, "alfa.example", "alfa");
     let tenants = discover_tenants(&root).unwrap();
     // Um tenant só: é ele, sem escolha explícita.
-    assert_eq!(select_tenant(&tenants, None).unwrap().domain(), "alfa.example");
     assert_eq!(
-        select_tenant(&tenants, Some("alfa.example")).unwrap().domain(),
+        select_tenant(&tenants, None).unwrap().domain(),
+        "alfa.example"
+    );
+    assert_eq!(
+        select_tenant(&tenants, Some("alfa.example"))
+            .unwrap()
+            .domain(),
         "alfa.example"
     );
 
@@ -278,7 +281,9 @@ fn selecao_do_tenant_servido() {
     let tenants = discover_tenants(&root).unwrap();
     // Escolha explícita vale com vários tenants.
     assert_eq!(
-        select_tenant(&tenants, Some("beta.example")).unwrap().domain(),
+        select_tenant(&tenants, Some("beta.example"))
+            .unwrap()
+            .domain(),
         "beta.example"
     );
     // Sem escolha, com vários: erro nomeado listando os domínios.

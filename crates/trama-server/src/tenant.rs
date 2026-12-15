@@ -103,10 +103,7 @@ impl Tenant {
 #[derive(Debug)]
 pub enum TenantError {
     /// A raiz de tenants não existe ou não é um diretório.
-    Root {
-        root: PathBuf,
-        reason: String,
-    },
+    Root { root: PathBuf, reason: String },
     /// A raiz existe, mas não há nenhum tenant nela.
     Empty { root: PathBuf },
     /// Uma pasta da raiz não é um tenant completo e válido.

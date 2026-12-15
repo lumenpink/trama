@@ -140,8 +140,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             TRAMA_DB/--db nem TRAMA_SECRETS_DIR/--secrets-dir"
                     .into());
             }
-            let tenants = discover_tenants(root)?;
-            let tenant = select_tenant(&tenants, tenant_name.as_deref())?;
+            let tenants = discover_tenants(root).map_err(|error| error.to_string())?;
+            let tenant = select_tenant(&tenants, tenant_name.as_deref())
+                .map_err(|error| error.to_string())?;
             println!(
                 "tenant servido: {} ({})",
                 tenant.domain(),

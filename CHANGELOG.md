@@ -8,6 +8,16 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Layout de tenants (#51, SPEC-020; primeira fatia do ADR-007):
+  raiz configurável por `TRAMA_TENANTS_DIR`/`--tenants-dir`, com
+  uma pasta por domínio (`tenant.toml`, `trama.db`, `media/`,
+  `secrets/`), descoberta e validação de todos os tenants na
+  partida com erro nomeado (fail-fast), e o `Tenant` como
+  endereço dos componentes do domínio (store, mídia, segredos).
+  O processo segue servindo um tenant só — o do layout, escolhido
+  por `TRAMA_TENANT`/`--tenant` ou por ser o único — e o modo
+  atual de um domínio só segue intacto sem a raiz. Resolução por
+  Host é o #52; laços multi-tenant, o #53; CLI de tenants, o #54.
 - ADR-007 (#50): multiusuário por domínio — um processo serve N
   domínios, com um banco SQLite e uma pasta por tenant (espírito
   maildir, unidade portável), resolução de tenant pelo Host,
