@@ -132,6 +132,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   sempre), exigindo `post:write` como as ações; post excluído é
   erro nomeado, não representação — o tombstone é registro
   interno, e quem age sobre ele tem o `undelete`.
+- Update, delete/undelete e `q=source` do Micropub aprovados com
+  a pilha Micropub em 2026-12-15.
 
 ## [0.1.0] — 2026-12-13
 
