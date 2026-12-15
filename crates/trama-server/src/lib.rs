@@ -24,6 +24,13 @@
 //! mesmo cofre dos tokens de API (origem e cliente marcados,
 //! migração 9) — ou só pelo `me`, no fluxo de identidade — e
 //! `GET /auth/token` verifica um Bearer para servidores de recurso.
+//! Integração (ticket #31, SPEC-015): a conferência de Bearer e de
+//! escopo por operação mora na régua compartilhada `api_auth` —
+//! autenticação (`401`) e escopo (`403 insufficient_scope`) para
+//! token de qualquer origem, no mesmo cofre. Rota de API com
+//! operação ainda não existe (post, mídia e reações são do painel);
+//! a régua nasce provada por testes e carrega a autenticação da
+//! verificação, pronta para a primeira rota de API.
 //!
 //! O servidor lê o banco próprio a cada requisição (perfil, entradas,
 //! reações) e traduz com o adapter IndieWeb. Nada aqui deforma o objeto
@@ -48,12 +55,17 @@ mod activitypub;
 mod admin;
 mod ap_delivery;
 mod ap_inbox;
+mod api_auth;
 mod fetch;
 mod indieauth;
 mod moderation;
 mod webmention;
 
 pub use admin::AdminState;
+pub use api_auth::{
+    authenticate_bearer, authorize_api, bearer_token, require_scope, SCOPE_MEDIA_UPLOAD,
+    SCOPE_POST_WRITE, SCOPE_REACTIONS_READ,
+};
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};

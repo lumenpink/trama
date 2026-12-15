@@ -33,9 +33,14 @@ use crate::admin::{check_csrf, csrf_input, esc, page};
 use crate::{operator_profile, unavailable, AdminState, AppState};
 
 /// Vocabulário de escopos dos tokens do Trama: formato `recurso:ação`
-/// da `trama-identity`, lista canônica do ADR-005. É a mesma lista
-/// que o token endpoint (#30) vai conferir na emissão.
-pub(crate) const SUPPORTED_SCOPES: [&str; 3] = ["post:write", "media:upload", "reactions:read"];
+/// da `trama-identity`, lista canônica do ADR-005. Os literais moram
+/// nas constantes da régua de API (#31, `api_auth`) — fonte única
+/// para metadata, consentimento, emissão e conferência.
+pub(crate) const SUPPORTED_SCOPES: [&str; 3] = [
+    crate::api_auth::SCOPE_POST_WRITE,
+    crate::api_auth::SCOPE_MEDIA_UPLOAD,
+    crate::api_auth::SCOPE_REACTIONS_READ,
+];
 
 fn base(profile: &OperatorProfile) -> &str {
     profile.base_url.trim_end_matches('/')
@@ -759,8 +764,10 @@ pub(crate) async fn token_exchange(
 /// recurso, o padrão da IndieAuth. Token válido devolve `me`,
 /// `client_id` (a URL do cliente; `null` para token de API) e
 /// `scope`. Ausente, malformado, desconhecido ou revogado: 401, um
-/// caso só. A conferência é a mesma dos tokens de API e carimba o
-/// uso — os dois tipos de token passam pela mesma régua.
+/// caso só. A autenticação é a da régua compartilhada das rotas de
+/// API (#31, `api_auth`) e carimba o uso — os dois tipos de token
+/// passam pela mesma régua. Verificação não exige escopo: ela é a
+/// ferramenta de quem confere, não uma operação.
 pub(crate) async fn token_verify(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -768,34 +775,13 @@ pub(crate) async fn token_verify(
     let Some(profile) = operator_profile(&state.store) else {
         return unavailable();
     };
-    let invalid = || {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "invalid_token" })),
-        )
-            .into_response()
-    };
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            let (scheme, token) = value.split_once(' ')?;
-            scheme
-                .eq_ignore_ascii_case("Bearer")
-                .then(|| token.trim().to_string())
-        })
-        .filter(|token| !token.is_empty());
-    let Some(token) = bearer else {
-        return invalid();
-    };
-    let now = trama_storage_sqlite::now_rfc3339();
-    match trama_identity::authenticate_api_token(&state.store, &token, &now) {
-        Ok(Some(info)) => Json(serde_json::json!({
+    match crate::api_auth::authenticate_bearer(&state, &headers) {
+        Ok(info) => Json(serde_json::json!({
             "me": profile_url(&profile),
             "client_id": info.client_id,
             "scope": info.scopes.join(" "),
         }))
         .into_response(),
-        _ => invalid(),
+        Err(response) => response,
     }
 }

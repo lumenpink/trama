@@ -47,6 +47,24 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `client_id` nulo); inválido ou revogado é 401.
 - Token endpoint IndieAuth aprovado com a pilha IndieAuth
   em 2026-12-15.
+- IndieAuth — Bearer nas rotas de API (#31, SPEC-015; PR empilhado
+  sobre o #30; só a parte de código — a prova viva no IndieLogin e
+  nos Receiver Tests do webmention.rocks espera o deploy e segue
+  aberta no ticket): a conferência de Bearer e de escopo por
+  operação vira a régua compartilhada `api_auth` do servidor —
+  token ausente, malformado, desconhecido ou revogado é
+  `401 invalid_token`; token válido sem o escopo da operação é
+  `403 insufficient_scope` (RFC 6750), para as duas origens, no
+  mesmo cofre. A verificação do #30 passa a autenticar pela régua,
+  sem mudar de comportamento, e os literais dos escopos canônicos
+  ganham fonte única nas constantes dela. Rota de API com operação
+  ainda não existe — criar post, enviar mídia e ler reações seguem
+  só do painel — então a régua nasce provada por testes de
+  integração sobre rotas-sonda, pronta para a primeira rota de API
+  (registro do que ficou sem superfície na SPEC-015).
+  `docs/OPERACAO.md` ganha a seção de IndieAuth: como um cliente
+  se autentica, os escopos, a revogação pela CLI e a prova viva
+  pendente.
 
 ## [0.1.0] — 2026-12-13
 
