@@ -18,6 +18,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   por `TRAMA_TENANT`/`--tenant` ou por ser o único — e o modo
   atual de um domínio só segue intacto sem a raiz. Resolução por
   Host é o #52; laços multi-tenant, o #53; CLI de tenants, o #54.
+- Layout de tenants aprovado com a pilha do condomínio
+  em 2026-12-15.
 - ADR-007 (#50): multiusuário por domínio — um processo serve N
   domínios, com um banco SQLite e uma pasta por tenant (espírito
   maildir, unidade portável), resolução de tenant pelo Host,
