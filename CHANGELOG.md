@@ -25,6 +25,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   histórica. O OPERACAO documenta o caminho de adoção do
   layout pela instância de um domínio só — mover os arquivos
   para `tenants/<domínio>/`, sem converter nada.
+- CLI de tenants aprovada com a pilha do condomínio
+  em 2026-12-15.
 - Laços de fundo iterando os tenants (#53, SPEC-022; terceira
   fatia do ADR-007): no modo condomínio, o laço periódico das
   filas (webmention de entrada e saída, entrega ActivityPub)
