@@ -8,6 +8,25 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Verificação de código IndieAuth no authorization endpoint
+  (#60, SPEC-024): o `POST /auth/authorize` ganha o segundo
+  formato — corpo com `code` e sem `decision` é a **verificação
+  de código** do fluxo de autenticação, que clientes sem escopos
+  (webmention.rocks, IndieLogin) fazem ao próprio authorization
+  endpoint. A verificação reusa a primitiva de resgate do token
+  endpoint (consumo único, expiração, vínculo e PKCE, um erro só
+  sem distinguir o motivo) e responde JSON só com `me`, com
+  `Cache-Control: no-store` — nenhum access token nasce neste
+  caminho, mesmo com escopos no código. Erros no mesmo formato
+  OAuth do token endpoint (`invalid_request`, `invalid_grant`,
+  `unsupported_grant_type`). O POST da decisão da operadora
+  segue intacto; os dois formatos se distinguem pelos campos
+  presentes. Achado da prova viva do #31: sem esta perna, o
+  login de identidade no webmention.rocks morria no retorno do
+  consentimento.
+- Verificação de código IndieAuth no authorization endpoint
+  aprovada e mergeada em 2026-12-16 (PR #62).
+
 - Criar e operar tenants pela CLI de identidade (#54,
   SPEC-023; quarta fatia do ADR-007): a CLI `trama-identity`
   ganha o comando `tenant-create <domínio>`, que materializa a
