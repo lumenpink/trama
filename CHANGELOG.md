@@ -24,6 +24,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   presentes. Achado da prova viva do #31: sem esta perna, o
   login de identidade no webmention.rocks morria no retorno do
   consentimento.
+- Verificação de código IndieAuth no authorization endpoint
+  aprovada e mergeada em 2026-12-16 (PR #62).
 
 - Criar e operar tenants pela CLI de identidade (#54,
   SPEC-023; quarta fatia do ADR-007): a CLI `trama-identity`
