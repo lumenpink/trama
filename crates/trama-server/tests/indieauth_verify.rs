@@ -272,11 +272,15 @@ async fn consent_code(
 
 /// POST de verificação ao authorization endpoint, sem sessão — o
 /// POST que o webmention.rocks faz no retorno do consentimento.
-async fn verify_at_authorize(
-    addr: std::net::SocketAddr,
-    fields: &[(&str, &str)],
-) -> HttpResult {
-    request(addr, "POST", "/auth/authorize", &[], Some(&form_body(fields))).await
+async fn verify_at_authorize(addr: std::net::SocketAddr, fields: &[(&str, &str)]) -> HttpResult {
+    request(
+        addr,
+        "POST",
+        "/auth/authorize",
+        &[],
+        Some(&form_body(fields)),
+    )
+    .await
 }
 
 fn verify_fields<'a>(
