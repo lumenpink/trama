@@ -560,10 +560,35 @@ fn form_from_body(body: &str) -> AuthorizeForm {
     }
 }
 
+/// A verificação de código do fluxo de autenticação (SPEC-024,
+/// #60): o cliente sem escopos (webmention.rocks, IndieLogin)
+/// verifica o código com um POST ao próprio authorization endpoint,
+/// sem sessão — a prova é o código. Sucesso é JSON só com `me`:
+/// nenhum access token nasce aqui, mesmo com escopos no código;
+/// token é assunto exclusivo do token endpoint.
+fn authorize_verify(
+    state: &AppState,
+    profile: &OperatorProfile,
+    pairs: &[(String, String)],
+) -> Response {
+    match redeem_from_pairs(state, pairs) {
+        Ok(_grant) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "me": profile_url(profile) })),
+        )
+            .into_response(),
+        Err(response) => response,
+    }
+}
+
 /// `POST /auth/authorize`: a decisão da operadora. Revalida tudo
 /// (cliente, redirect buscando a página do cliente de novo, PKCE),
 /// confere o CSRF da sessão e só então nega com redirect ou emite o
 /// código com os escopos consentidos.
+///
+/// O mesmo POST recebe a verificação de código da SPEC-024: corpo
+/// com `code` e sem `decision` não é decisão de ninguém — é a perna
+/// de autenticação, desviada antes de sessão e de cliente web.
 pub(crate) async fn authorize_submit(
     Extension(state): Extension<Arc<AppState>>,
     headers: HeaderMap,
@@ -572,10 +597,15 @@ pub(crate) async fn authorize_submit(
     let Some(profile) = operator_profile(&state.store) else {
         return unavailable();
     };
+    let body_text = String::from_utf8_lossy(&body);
+    let pairs = parse_form(&body_text);
+    if form_one(&pairs, "decision").is_none() && form_one(&pairs, "code").is_some() {
+        return authorize_verify(&state, &profile, &pairs);
+    }
     if state.admin.is_none() {
         return unavailable();
     }
-    let form = form_from_body(&String::from_utf8_lossy(&body));
+    let form = form_from_body(&body_text);
     let query = AuthorizeQuery {
         response_type: form.response_type.clone(),
         client_id: form.client_id.clone(),
@@ -693,6 +723,49 @@ fn oauth_server_error() -> Response {
 /// emite o access token no mesmo cofre dos tokens de API; sem
 /// escopo (fluxo de identidade), responde só o `me` e nenhum token
 /// nasce.
+/// O resgate de código a partir do corpo urlencoded, compartilhado
+/// pelo token endpoint (SPEC-014) e pela verificação no
+/// authorization endpoint (SPEC-024): as duas pernas conferem o
+/// mesmo — grant, campos obrigatórios e a primitiva
+/// `redeem_auth_code`, com o mesmo formato de erro OAuth.
+/// `grant_type` diferente de authorization_code é recusa nomeada;
+/// ausente passa como authorization_code (clientes IndieAuth
+/// antigos omitem o campo; código, vínculo e PKCE continuam
+/// obrigatórios). Desencontro no resgate é `invalid_grant`, um erro
+/// só, sem dizer qual perna falhou.
+fn redeem_from_pairs(
+    state: &AppState,
+    pairs: &[(String, String)],
+) -> Result<trama_identity::AuthCodeGrant, Response> {
+    if let Some(grant_type) = form_one(pairs, "grant_type") {
+        if grant_type != "authorization_code" {
+            return Err(oauth_error("unsupported_grant_type"));
+        }
+    }
+    let required = |name: &str| form_one(pairs, name).filter(|value| !value.trim().is_empty());
+    let (Some(code), Some(client_id), Some(redirect_uri), Some(code_verifier)) = (
+        required("code"),
+        required("client_id"),
+        required("redirect_uri"),
+        required("code_verifier"),
+    ) else {
+        return Err(oauth_error("invalid_request"));
+    };
+    let now = trama_storage_sqlite::now_rfc3339();
+    match trama_identity::redeem_auth_code(
+        &state.store,
+        &code,
+        &client_id,
+        &redirect_uri,
+        &code_verifier,
+        &now,
+    ) {
+        Ok(Some(grant)) => Ok(grant),
+        Ok(None) => Err(oauth_error("invalid_grant")),
+        Err(_) => Err(oauth_server_error()),
+    }
+}
+
 pub(crate) async fn token_exchange(
     Extension(state): Extension<Arc<AppState>>,
     body: axum::body::Bytes,
@@ -701,36 +774,9 @@ pub(crate) async fn token_exchange(
         return unavailable();
     };
     let pairs = parse_form(&String::from_utf8_lossy(&body));
-    // `grant_type` diferente de authorization_code é recusa nomeada;
-    // ausente passa como authorization_code (clientes IndieAuth
-    // antigos omitem o campo; código, vínculo e PKCE continuam
-    // obrigatórios).
-    if let Some(grant_type) = form_one(&pairs, "grant_type") {
-        if grant_type != "authorization_code" {
-            return oauth_error("unsupported_grant_type");
-        }
-    }
-    let required = |name: &str| form_one(&pairs, name).filter(|value| !value.trim().is_empty());
-    let (Some(code), Some(client_id), Some(redirect_uri), Some(code_verifier)) = (
-        required("code"),
-        required("client_id"),
-        required("redirect_uri"),
-        required("code_verifier"),
-    ) else {
-        return oauth_error("invalid_request");
-    };
-    let now = trama_storage_sqlite::now_rfc3339();
-    let grant = match trama_identity::redeem_auth_code(
-        &state.store,
-        &code,
-        &client_id,
-        &redirect_uri,
-        &code_verifier,
-        &now,
-    ) {
-        Ok(Some(grant)) => grant,
-        Ok(None) => return oauth_error("invalid_grant"),
-        Err(_) => return oauth_server_error(),
+    let grant = match redeem_from_pairs(&state, &pairs) {
+        Ok(grant) => grant,
+        Err(response) => return response,
     };
     let me = profile_url(&profile);
     if grant.scopes.is_empty() {
@@ -744,7 +790,7 @@ pub(crate) async fn token_exchange(
         &state.store,
         &grant.client_id,
         grant.scopes.clone(),
-        &now,
+        &trama_storage_sqlite::now_rfc3339(),
     ) {
         Ok(created) => (
             [(header::CACHE_CONTROL, "no-store")],
