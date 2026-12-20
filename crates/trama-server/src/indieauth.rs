@@ -407,9 +407,10 @@ fn consent_page(
         .unwrap_or_default();
     let body = format!(
         "<h1>Autorizar aplicativo</h1>\
-         <p>{client_label} quer se conectar ao seu Trama.</p>{scope_block}\
-         <p>Depois da sua decisão, você volta para <code>{}</code>.</p>\
+         <p>{client_label} quer se conectar ao seu Trama.</p>\
          <form method=\"post\" action=\"{AUTHORIZATION_ENDPOINT_PATH}\">{csrf}\
+         {scope_block}\
+         <p>Depois da sua decisão, você volta para <code>{}</code>.</p>\
          {client_input}{redirect_input}{state_input}{type_input}{challenge_input}\
          <input type=\"hidden\" name=\"code_challenge_method\" value=\"S256\">\
          <input type=\"hidden\" name=\"requested_scope\" value=\"{requested}\">\
