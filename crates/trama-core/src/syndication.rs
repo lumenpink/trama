@@ -54,3 +54,22 @@ pub struct SyndicationRecord {
     /// Última sincronização, em RFC 3339.
     pub synced_at: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nomes_canonicos_do_status_batem_com_a_serializacao() {
+        for (status, nome) in [
+            (SyndicationStatus::Pending, "pending"),
+            (SyndicationStatus::Published, "published"),
+            (SyndicationStatus::Failed, "failed"),
+            (SyndicationStatus::Deleted, "deleted"),
+        ] {
+            assert_eq!(status.as_str(), nome);
+            let json = serde_json::to_string(&status).unwrap();
+            assert_eq!(json, format!("\"{nome}\""));
+        }
+    }
+}

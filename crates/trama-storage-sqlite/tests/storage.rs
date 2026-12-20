@@ -692,3 +692,28 @@ fn visibilidade_followers_sobrevive_ao_round_trip() {
     let back = store.entry_by_id("e1").unwrap().unwrap();
     assert_eq!(back.visibility, Visibility::Followers);
 }
+
+#[test]
+fn syndications_of_devolve_os_registros_gravados() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    assert!(store.syndications_of("e1").unwrap().is_empty());
+    let registro = registro("e1");
+    store.record_syndication("e1", &registro).unwrap();
+    assert_eq!(store.syndications_of("e1").unwrap(), vec![registro]);
+}
+
+#[test]
+fn leitura_incluindo_apagadas_enxerga_tombstone() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    assert!(store.delete_entry("e1", "2026-12-13T13:00:00Z").unwrap());
+    // A leitura pública não vê; a de gestão vê, com o carimbo.
+    assert!(store.entry_by_id("e1").unwrap().is_none());
+    let (lida, deleted_at) = store
+        .entry_by_canonical_url_including_deleted("https://lumen.pink/notes/primeira-nota")
+        .unwrap()
+        .unwrap();
+    assert_eq!(lida.id, "e1");
+    assert_eq!(deleted_at.as_deref(), Some("2026-12-13T13:00:00Z"));
+}
