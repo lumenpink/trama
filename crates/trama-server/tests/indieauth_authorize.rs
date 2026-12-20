@@ -735,8 +735,10 @@ fn campos_do_formulario_renderizado(html: &str) -> Vec<(String, String)> {
         resto = &resto[tag_fim + 1..];
     }
     // O botão clicado também é campo do formulário no navegador.
-    let botao = format!("name=\"decision\" value=\"approve\"");
-    assert!(form.contains(&botao), "botão de aprovação no formulário");
+    assert!(
+        form.contains("name=\"decision\" value=\"approve\""),
+        "botão de aprovação no formulário"
+    );
     campos.push(("decision".to_string(), "approve".to_string()));
     campos
 }

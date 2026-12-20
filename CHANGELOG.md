@@ -253,6 +253,20 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 - Consumo do Tekó pelo Trama aprovado e mergeado em 2026-12-20
   (PR #72).
 
+### Corrigido
+
+- Consentimento IndieAuth sem escopos (#74, SPEC-027): as caixas
+  de escopo da página de consentimento eram renderizadas **fora**
+  do `<form>` de decisão, então o navegador nunca as enviava no
+  submit — o código de autorização nascia sem escopos e o token
+  endpoint respondia só `{"me": ...}`, sem `access_token`, mesmo
+  com a operadora aprovando tudo. O bloco de escopos agora vive
+  dentro do formulário, com a página visualmente idêntica. Teste
+  novo submete o formulário como renderizado (só os campos que um
+  navegador enviaria a partir do `<form>`) e exige os escopos no
+  resgate do código; a suíte antiga montava o corpo à mão e não
+  pegava o defeito.
+
 ## [0.1.0] — 2026-12-13
 
 Primeira fatia completa (meta #2): IndieWeb + ActivityPub publicando de
