@@ -11,8 +11,9 @@ use std::future::Future;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-use crate::model::{Protocol, SyndicationRecord, UniversalEntry};
+use crate::model::{Protocol, UniversalEntry};
 use crate::reaction::UniversalReaction;
+use crate::syndication::SyndicationRecord;
 
 /// Requisição HTTP de saída, já montada pelo adapter.
 #[derive(Debug, Clone, PartialEq)]

@@ -1,10 +1,17 @@
 //! Round-trip de serialização do modelo e compatibilidade de leitura:
 //! JSON gravado por versão anterior (campos ausentes) continua legível.
+//!
+//! Desde o #71 o modelo vem do crate Tekó (pin exato no manifesto); esta
+//! suíte é a do **consumidor**: prova que a versão fixada respeita o
+//! contrato (`teko::contract`), que os tipos re-exportados pelo
+//! `trama-core` serializam como sempre, e que o que ficou na casa
+//! (`SyndicationRecord`, `RESERVED_SLUGS`) se comporta como a SPEC-026
+//! manda.
 
 use trama_core::{
-    EntryType, IncomingReactionCandidate, InteractionContext, MediaAttachment, MediaKind, Protocol,
-    ReactionActor, ReactionType, SyndicationRecord, SyndicationStatus, UniversalEntry,
-    UniversalReaction, Visibility,
+    Author, CoreError, EntryType, EntryValidator, IncomingReactionCandidate, InteractionContext,
+    MediaAttachment, MediaKind, Protocol, ReactionActor, ReactionType, SyndicationRecord,
+    SyndicationStatus, UniversalEntry, UniversalReaction, Visibility, RESERVED_SLUGS,
 };
 
 fn entrada_completa() -> UniversalEntry {
@@ -36,14 +43,13 @@ fn entrada_completa() -> UniversalEntry {
         interaction: InteractionContext::default(),
         location: None,
         metadata: Default::default(),
-        syndications: vec![SyndicationRecord {
-            protocol: Protocol::ActivityPub,
-            external_id: "https://lumen.pink/ap/objects/primeiro-post".to_string(),
-            external_cid: None,
-            public_url: None,
-            status: SyndicationStatus::Published,
-            synced_at: "2026-12-13T12:00:05-03:00".to_string(),
-        }],
+        author: Some(Author {
+            name: Some("Lumen".to_string()),
+            url: Some("https://lumen.pink".to_string()),
+            photo: None,
+        }),
+        content_warning: None,
+        syndicated: vec!["https://lumen.pink/ap/objects/primeiro-post".to_string()],
         extensions: [(
             "activity_pub".to_string(),
             serde_json::json!({"sensitive": false}),
@@ -54,11 +60,37 @@ fn entrada_completa() -> UniversalEntry {
 }
 
 #[test]
-fn entrada_round_trip_json() {
+fn contrato_do_teko_respeitado_na_versao_fixada() {
+    // O pin é exato: a versão consumida é a publicada (teko#5).
+    assert_eq!(teko::VERSION, "0.1.0-dev.1");
+    teko::contract::check().expect("a versão fixada respeita o contrato do Tekó");
+}
+
+#[test]
+fn validador_recebe_os_slugs_reservados_do_servidor() {
+    // D3: a lista é do servidor e vai como parâmetro. Com ela, o slug de
+    // rota cai; sem ela, o mesmo slug é problema de quem serve, não do
+    // modelo.
+    let mut entrada = entrada_completa();
+    entrada.slug = "admin".to_string();
+    assert!(matches!(
+        EntryValidator::validate(&entrada, RESERVED_SLUGS),
+        Err(CoreError::InvalidSlug { .. })
+    ));
+    assert!(EntryValidator::validate(&entrada, &[]).is_ok());
+
+    let valida = entrada_completa();
+    assert!(EntryValidator::validate(&valida, RESERVED_SLUGS).is_ok());
+}
+
+#[test]
+fn entrada_completa_round_trip_json() {
     let entrada = entrada_completa();
     let json = serde_json::to_string(&entrada).unwrap();
     assert!(json.contains("\"entry_type\":\"photo\""));
-    assert!(json.contains("\"protocol\":\"activity_pub\""));
+    assert!(json.contains("\"syndicated\":[\"https://lumen.pink/ap/objects/primeiro-post\"]"));
+    // O registro de sindicação NÃO mora mais na entrada (D2).
+    assert!(!json.contains("\"syndications\""));
     let volta: UniversalEntry = serde_json::from_str(&json).unwrap();
     assert_eq!(volta, entrada);
 }
@@ -78,7 +110,52 @@ fn entrada_minima_antiga_continua_legivel() {
     assert_eq!(entrada.visibility, Visibility::Public);
     assert_eq!(entrada.language, "pt-BR");
     assert!(entrada.tags.is_empty());
-    assert!(entrada.syndications.is_empty());
+    assert!(entrada.syndicated.is_empty());
+    assert!(entrada.author.is_none());
+    assert!(entrada.content_warning.is_none());
+}
+
+#[test]
+fn payload_gravado_com_syndications_continua_legivel() {
+    // Payloads gravados pelo Trama antes do #71 trazem o campo
+    // `syndications` embutido. A leitura nova o ignora: os registros
+    // moram na tabela própria e o `syndicated` é derivado deles.
+    let json = r#"{
+        "id": "019354a2-7c10-7b20-8f12-3456789abcde",
+        "slug": "nota",
+        "canonical_url": "https://lumen.pink/notes/nota",
+        "entry_type": "note",
+        "published_at": "2026-12-13T12:00:00-03:00",
+        "body_markdown": "oi",
+        "syndications": [{
+            "protocol": "activity_pub",
+            "external_id": "https://lumen.pink/ap/objects/nota",
+            "external_cid": null,
+            "public_url": null,
+            "status": "published",
+            "synced_at": "2026-12-13T12:00:05-03:00"
+        }]
+    }"#;
+    let entrada: UniversalEntry = serde_json::from_str(json).unwrap();
+    assert_eq!(entrada.slug, "nota");
+    assert!(entrada.syndicated.is_empty());
+}
+
+#[test]
+fn registro_de_sindicacao_round_trip_json() {
+    // O registro é tipo do servidor (D2) e segue definido no trama-core.
+    let registro = SyndicationRecord {
+        protocol: Protocol::ActivityPub,
+        external_id: "https://lumen.pink/ap/objects/primeiro-post".to_string(),
+        external_cid: None,
+        public_url: None,
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-13T12:00:05-03:00".to_string(),
+    };
+    let json = serde_json::to_string(&registro).unwrap();
+    assert!(json.contains("\"protocol\":\"activity_pub\""));
+    let volta: SyndicationRecord = serde_json::from_str(&json).unwrap();
+    assert_eq!(volta, registro);
 }
 
 #[test]

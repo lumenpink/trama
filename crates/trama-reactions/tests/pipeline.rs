@@ -35,15 +35,23 @@ fn entrada() -> UniversalEntry {
         interaction: InteractionContext::default(),
         location: None,
         metadata: Default::default(),
-        syndications: vec![SyndicationRecord {
-            protocol: Protocol::ActivityPub,
-            external_id: AP_OBJECT.to_string(),
-            external_cid: None,
-            public_url: None,
-            status: SyndicationStatus::Published,
-            synced_at: "2026-12-13T12:01:00Z".to_string(),
-        }],
+        author: None,
+        content_warning: None,
+        syndicated: vec![AP_OBJECT.to_string()],
         extensions: Default::default(),
+    }
+}
+
+/// O registro de sindicação da fixture: mora na tabela do storage e é
+/// gravado pela porta própria — não mais dentro da entrada (D2).
+fn registro() -> SyndicationRecord {
+    SyndicationRecord {
+        protocol: Protocol::ActivityPub,
+        external_id: AP_OBJECT.to_string(),
+        external_cid: None,
+        public_url: None,
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-13T12:01:00Z".to_string(),
     }
 }
 
@@ -68,6 +76,7 @@ fn perfil() -> ActorProfile {
 fn banco() -> SqliteStore {
     let store = SqliteStore::open_in_memory().unwrap();
     store.save_entry(&entrada()).unwrap();
+    store.record_syndication("e1", &registro()).unwrap();
     store.save_actor_profile(&perfil()).unwrap();
     store
 }
@@ -457,7 +466,7 @@ fn entrada_resposta(alvo: &str) -> UniversalEntry {
     entry.canonical_url = "https://lumen.pink/notes/resposta".to_string();
     entry.entry_type = EntryType::Reply;
     entry.interaction.in_reply_to = vec![alvo.to_string()];
-    entry.syndications = vec![];
+    entry.syndicated = vec![];
     entry
 }
 

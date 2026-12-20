@@ -38,7 +38,9 @@ fn entry(entry_type: EntryType, slug: &str) -> UniversalEntry {
         interaction: InteractionContext::default(),
         location: None,
         metadata: Default::default(),
-        syndications: vec![],
+        author: None,
+        content_warning: None,
+        syndicated: vec![],
         extensions: Default::default(),
     }
 }
@@ -51,7 +53,11 @@ fn home_tem_h_card_rel_me_e_stream_publico() {
     nao_listada.visibility = Visibility::Unlisted;
     let html = render_home(
         &profile(),
-        &[entry(EntryType::Note, "ola"), privada, nao_listada],
+        &[
+            (entry(EntryType::Note, "ola"), vec![]),
+            (privada, vec![]),
+            (nao_listada, vec![]),
+        ],
         &JoajuRenderer,
     );
     assert!(html.contains("class=\"h-card\""), "{html}");
@@ -68,7 +74,9 @@ fn pagina_por_tipo_com_mf2_completo() {
     let mut artigo = entry(EntryType::Article, "artigo");
     artigo.title = Some("Um artigo".into());
     artigo.summary = Some("Resumo.".into());
-    artigo.syndications = vec![SyndicationRecord {
+    // Os registros chegam ao lado da entrada (D2): o bloco de
+    // sindicação rotula pelo protocolo do registro.
+    let syndications = vec![SyndicationRecord {
         protocol: Protocol::ActivityPub,
         external_id: "https://lumen.pink/ap/objects/1".into(),
         external_cid: None,
@@ -76,7 +84,7 @@ fn pagina_por_tipo_com_mf2_completo() {
         status: SyndicationStatus::Published,
         synced_at: "2026-12-13T12:01:00Z".into(),
     }];
-    let html = render_entry_page(&profile(), &artigo, &[], &JoajuRenderer).unwrap();
+    let html = render_entry_page(&profile(), &artigo, &syndications, &[], &JoajuRenderer).unwrap();
     for trecho in [
         "p-name",
         "p-summary",
@@ -103,7 +111,7 @@ fn pagina_por_tipo_com_mf2_completo() {
         sha256: None,
         blurhash: None,
     }];
-    let html = render_entry_page(&profile(), &foto, &[], &JoajuRenderer).unwrap();
+    let html = render_entry_page(&profile(), &foto, &[], &[], &JoajuRenderer).unwrap();
     assert!(html.contains("class=\"u-photo\""), "{html}");
     assert!(html.contains("alt=\"Um gato no telhado\""), "{html}");
 
@@ -121,7 +129,7 @@ fn pagina_por_tipo_com_mf2_completo() {
             "repost_of" => e.interaction.repost_of = alvo,
             _ => e.interaction.bookmark_of = alvo,
         }
-        let html = render_entry_page(&profile(), &e, &[], &JoajuRenderer).unwrap();
+        let html = render_entry_page(&profile(), &e, &[], &[], &JoajuRenderer).unwrap();
         assert!(html.contains(classe), "{tipo:?}: {html}");
     }
     assert_eq!(entry_path(&artigo), "/articles/artigo");
@@ -131,13 +139,13 @@ fn pagina_por_tipo_com_mf2_completo() {
 fn visibilidade_privada_nao_tem_pagina_e_unlisted_tem() {
     let mut privada = entry(EntryType::Note, "segredo");
     privada.visibility = Visibility::Private;
-    assert!(render_entry_page(&profile(), &privada, &[], &JoajuRenderer).is_none());
+    assert!(render_entry_page(&profile(), &privada, &[], &[], &JoajuRenderer).is_none());
     let mut federada = entry(EntryType::Note, "so-rede");
     federada.visibility = Visibility::FederatedOnly;
-    assert!(render_entry_page(&profile(), &federada, &[], &JoajuRenderer).is_none());
+    assert!(render_entry_page(&profile(), &federada, &[], &[], &JoajuRenderer).is_none());
     let mut nao_listada = entry(EntryType::Note, "discreta");
     nao_listada.visibility = Visibility::Unlisted;
-    assert!(render_entry_page(&profile(), &nao_listada, &[], &JoajuRenderer).is_some());
+    assert!(render_entry_page(&profile(), &nao_listada, &[], &[], &JoajuRenderer).is_some());
 }
 
 #[test]
@@ -161,7 +169,7 @@ fn reacoes_sao_u_comment_h_cite_com_escape_e_contadores() {
         created_at: "2026-12-13T13:00:00Z".into(),
         ingested_at: "2026-12-13T13:01:00Z".into(),
     };
-    let html = render_entry_page(&profile(), &nota, &[reacao], &JoajuRenderer).unwrap();
+    let html = render_entry_page(&profile(), &nota, &[], &[reacao], &JoajuRenderer).unwrap();
     assert!(html.contains("u-comment h-cite"), "{html}");
     assert!(html.contains("1 respostas"), "{html}");
     assert!(html.contains("ActivityPub"), "{html}");

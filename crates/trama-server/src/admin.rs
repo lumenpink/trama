@@ -20,7 +20,7 @@ use serde::Deserialize;
 use trama_adapter_indieweb::{entry_collection, AUTHORIZATION_ENDPOINT_PATH};
 use trama_core::{
     EntryType, EntryValidator, InteractionContext, MediaAttachment, MediaKind, Protocol,
-    UniversalEntry, Visibility,
+    UniversalEntry, Visibility, RESERVED_SLUGS,
 };
 use trama_identity::{verify_password, SessionSigner};
 
@@ -906,7 +906,7 @@ pub async fn edit_submit(
     // Slug e URL canônica são estáveis: editar não muda endereço.
     entry.slug = slug.clone();
     entry.updated_at = Some(now());
-    if let Err(error) = EntryValidator::validate(&entry) {
+    if let Err(error) = EntryValidator::validate(&entry, RESERVED_SLUGS) {
         let mut response = entry_form(
             &admin,
             &token,
@@ -1246,7 +1246,9 @@ pub async fn reaction_reply(
         },
         location: None,
         metadata: Default::default(),
-        syndications: Vec::new(),
+        author: None,
+        content_warning: None,
+        syndicated: Vec::new(),
         extensions: Default::default(),
     };
     enrich_local_media(&state, &mut entry);
@@ -1256,7 +1258,7 @@ pub async fn reaction_reply(
         entry_collection(entry.entry_type),
         entry.slug
     );
-    if let Err(error) = EntryValidator::validate(&entry) {
+    if let Err(error) = EntryValidator::validate(&entry, RESERVED_SLUGS) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             page(

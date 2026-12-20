@@ -43,7 +43,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use trama_core::{
     EntryType, EntryValidator, InteractionContext, MediaAttachment, MediaKind, UniversalEntry,
-    Visibility,
+    Visibility, RESERVED_SLUGS,
 };
 use trama_media::MediaError;
 
@@ -1018,7 +1018,7 @@ fn micropub_update(state: &AppState, url: &str, ops: UpdateOps) -> Response {
         entry.published_at = published;
     }
     entry.updated_at = Some(now());
-    if let Err(error) = EntryValidator::validate(&entry) {
+    if let Err(error) = EntryValidator::validate(&entry, RESERVED_SLUGS) {
         return invalid_request(&error.to_string());
     }
     if state.store.save_entry(&entry).is_err() {
