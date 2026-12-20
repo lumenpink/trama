@@ -234,6 +234,23 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 - Reações próprias via Micropub aprovadas com a pilha Micropub
   em 2026-12-15.
 
+### Alterado
+
+- O modelo universal de mensagens (UniversalEntry/UniversalReaction,
+  validador e erros) sai do `trama-core` e passa a vir do crate
+  **Tekó** (#71, SPEC-026), consumido com pin exato
+  (`teko = "=0.1.0-dev.1"`, registro da Gambi): o `trama-core` é
+  agora uma casca fina que re-exporta o modelo e guarda só o que é
+  do servidor — `ports`, `SyndicationRecord`/`SyndicationStatus`
+  (contabilidade do pipeline, D2) e a lista `RESERVED_SLUGS`,
+  que passa a ser fornecida como parâmetro ao validador (D3).
+  A entrada troca o campo `syndications` por `syndicated` (as URLs
+  públicas das cópias, derivadas dos registros Published na
+  leitura do storage) e ganha `author` e `content_warning` como
+  campos do modelo. Comportamento observável do servidor
+  inalterado; payloads antigos com `syndications` embutido
+  continuam legíveis.
+
 ## [0.1.0] — 2026-12-13
 
 Primeira fatia completa (meta #2): IndieWeb + ActivityPub publicando de
