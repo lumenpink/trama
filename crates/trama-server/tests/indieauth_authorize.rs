@@ -697,6 +697,88 @@ async fn consentimento_sem_csrf_valido_e_403() {
     assert_eq!(result.status, 403, "{}", result.body);
 }
 
+/// Valor de um atributo `nome="valor"` dentro de uma tag solta.
+fn atributo(tag: &str, nome: &str) -> Option<String> {
+    let marker = format!("{nome}=\"");
+    let start = tag.find(&marker)? + marker.len();
+    let end = tag[start..].find('"')? + start;
+    Some(tag[start..end].replace("&amp;", "&"))
+}
+
+/// Campos que um navegador enviaria ao submeter o formulário de
+/// consentimento **como renderizado** (#74, SPEC-027): só o que está
+/// entre `<form>` e `</form>` — campos ocultos, caixas marcadas e o
+/// botão da decisão (`approve`). Controle fora do formulário não
+/// entra, exatamente como no navegador.
+fn campos_do_formulario_renderizado(html: &str) -> Vec<(String, String)> {
+    let inicio = html.find("<form").expect("formulário na página");
+    let fim = html[inicio..].find("</form>").expect("fim do formulário") + inicio;
+    let form = &html[inicio..fim];
+    let mut campos = Vec::new();
+    let mut resto = form;
+    while let Some(pos) = resto.find("<input") {
+        let tag_fim = resto[pos..].find('>').expect("fim da tag input") + pos;
+        let tag = &resto[pos..tag_fim];
+        match atributo(tag, "type").as_deref() {
+            Some("hidden") => {
+                if let (Some(nome), Some(valor)) = (atributo(tag, "name"), atributo(tag, "value")) {
+                    campos.push((nome, valor));
+                }
+            }
+            Some("checkbox") if tag.contains("checked") => {
+                if let (Some(nome), Some(valor)) = (atributo(tag, "name"), atributo(tag, "value")) {
+                    campos.push((nome, valor));
+                }
+            }
+            _ => {}
+        }
+        resto = &resto[tag_fim + 1..];
+    }
+    // O botão clicado também é campo do formulário no navegador.
+    let botao = format!("name=\"decision\" value=\"approve\"");
+    assert!(form.contains(&botao), "botão de aprovação no formulário");
+    campos.push(("decision".to_string(), "approve".to_string()));
+    campos
+}
+
+#[tokio::test]
+async fn consentimento_como_renderizado_carrega_os_escopos_no_resgate() {
+    let client = serve_client("<html></html>", None).await;
+    let client_id = format!("http://{client}/");
+    let redirect_uri = format!("http://{client}/callback");
+    let (store, addr) = serve_trama(store_with_password(), client).await;
+    let cookie = login(addr).await;
+
+    let mut params = base_params(&client_id, &redirect_uri);
+    params.insert(4, ("scope", "post:write media:upload"));
+    let consent = request(addr, "GET", &authorize_path(&params), Some(&cookie), None).await;
+    assert_eq!(consent.status, 200, "{}", consent.body);
+
+    // Submete só o que um navegador enviaria a partir do HTML
+    // renderizado — nada de montar o corpo à mão com os escopos.
+    let campos = campos_do_formulario_renderizado(&consent.body);
+    let fields: Vec<(&str, &str)> = campos
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let result = request(
+        addr,
+        "POST",
+        "/auth/authorize",
+        Some(&cookie),
+        Some(&form_body(&fields)),
+    )
+    .await;
+    assert_eq!(result.status, 302, "{}", result.body);
+    let code = code_from_location(result.header("location").expect("location"));
+    let now = trama_storage_sqlite::now_rfc3339();
+    let grant =
+        trama_identity::redeem_auth_code(&store, &code, &client_id, &redirect_uri, VERIFIER, &now)
+            .unwrap()
+            .expect("resgate válido");
+    assert_eq!(grant.scopes, vec!["post:write", "media:upload"]);
+}
+
 #[tokio::test]
 async fn sem_cliente_web_authorize_e_503() {
     let store = store_with_password();
