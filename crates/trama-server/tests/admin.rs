@@ -404,7 +404,9 @@ async fn responder_reacao_ap_enfileira_so_activitypub() {
         interaction: InteractionContext::default(),
         location: None,
         metadata: Default::default(),
-        syndications: vec![],
+        author: None,
+        content_warning: None,
+        syndicated: vec![],
         extensions: Default::default(),
     };
     store.save_entry(&entry).unwrap();
@@ -535,7 +537,9 @@ async fn excluir_gera_tombstone_e_delete_activitypub() {
         interaction: InteractionContext::default(),
         location: None,
         metadata: Default::default(),
-        syndications: vec![],
+        author: None,
+        content_warning: None,
+        syndicated: vec![],
         extensions: Default::default(),
     };
     store.save_entry(&entry).unwrap();

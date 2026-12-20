@@ -579,6 +579,14 @@ impl SqliteStore {
         upsert_syndication(&conn, entry_id, record)
     }
 
+    /// Os registros de sindicação de uma entrada, na ordem da tabela —
+    /// a leitura de quem precisa da contabilidade (a renderização rotula
+    /// os links pelo protocolo do registro, SPEC-026).
+    pub fn syndications_of(&self, entry_id: &str) -> Result<Vec<SyndicationRecord>> {
+        let conn = self.lock()?;
+        load_syndications(&conn, entry_id)
+    }
+
     pub fn resolve_syndication(
         &self,
         protocol: Protocol,
@@ -1938,10 +1946,13 @@ const QUEUE_COLUMNS: &str = "id, entry_id, protocol, destination, payload_json, 
     created_at, updated_at";
 
 fn save_entry_tx(conn: &Connection, entry: &UniversalEntry) -> Result<()> {
-    // Payload canônico sem as sindicações: elas moram na tabela própria e
-    // são remontadas na leitura, para não existirem duas verdades.
+    // Payload canônico sem o `syndicated`: as URLs são derivadas dos
+    // registros na leitura (a tabela `syndications` é a única verdade),
+    // para não existirem duas verdades. Os registros em si NÃO são
+    // escritos a partir da entrada — quem grava registro usa a porta
+    // `record_syndication` (SPEC-026, D2).
     let mut payload = entry.clone();
-    payload.syndications.clear();
+    payload.syndicated.clear();
     let payload_json = serde_json::to_string(&payload).map_err(json_err)?;
     conn.execute(
         "INSERT INTO entries
@@ -1970,9 +1981,6 @@ fn save_entry_tx(conn: &Connection, entry: &UniversalEntry) -> Result<()> {
         ],
     )
     .map_err(map_err)?;
-    for record in &entry.syndications {
-        upsert_syndication(conn, &entry.id, record)?;
-    }
     Ok(())
 }
 
@@ -2021,7 +2029,7 @@ fn load_entry(
         return Ok(None);
     };
     let mut entry: UniversalEntry = serde_json::from_str(&payload).map_err(json_err)?;
-    entry.syndications = load_syndications(conn, &entry.id)?;
+    entry.syndicated = derive_syndicated(&load_syndications(conn, &entry.id)?);
     Ok(Some(entry))
 }
 
@@ -2045,8 +2053,32 @@ fn load_entry_including_deleted(
         return Ok(None);
     };
     let mut entry: UniversalEntry = serde_json::from_str(&payload).map_err(json_err)?;
-    entry.syndications = load_syndications(conn, &entry.id)?;
+    entry.syndicated = derive_syndicated(&load_syndications(conn, &entry.id)?);
     Ok(Some((entry, deleted_at)))
+}
+
+/// O fato público da sindicação (D2): as URLs das cópias **publicadas**
+/// da entrada. `public_url` quando existe; senão o `external_id`, quando
+/// ele próprio é uma URL http(s) — a mesma seleção que a renderização
+/// fazia sobre os registros, agora na derivação do campo da entrada.
+fn derive_syndicated(records: &[SyndicationRecord]) -> Vec<String> {
+    records
+        .iter()
+        .filter(|record| record.status == SyndicationStatus::Published)
+        .filter_map(|record| {
+            let candidate = record
+                .public_url
+                .as_deref()
+                .unwrap_or(record.external_id.as_str());
+            let trimmed = candidate.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("https://") || lower.starts_with("http://") {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn load_syndications(conn: &Connection, entry_id: &str) -> Result<Vec<SyndicationRecord>> {

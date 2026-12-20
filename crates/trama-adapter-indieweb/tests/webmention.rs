@@ -200,7 +200,9 @@ fn alvos_de_saida_interacao_e_corpo_sem_propria_casa() {
         },
         location: None,
         metadata: Default::default(),
-        syndications: vec![],
+        author: None,
+        content_warning: None,
+        syndicated: vec![],
         extensions: Default::default(),
     };
     assert_eq!(

@@ -5,8 +5,8 @@
 //! independente de origem e destino.
 
 use trama_core::{
-    EntryType, MediaKind, Protocol, ReactionType, SyndicationStatus, UniversalEntry,
-    UniversalReaction, Visibility,
+    EntryType, MediaKind, Protocol, ReactionType, SyndicationRecord, SyndicationStatus,
+    UniversalEntry, UniversalReaction, Visibility,
 };
 
 use crate::markdown::{escape_attr, escape_text, safe_http_url, sanitize_html, MarkdownRenderer};
@@ -142,16 +142,27 @@ fn render_h_card(profile: &OperatorProfile) -> String {
 }
 
 /// Página raiz: h-card + stream recente (só entradas listáveis).
+///
+/// Cada entrada vem com os seus registros de sindicação: o bloco
+/// "Publicado também em" rotula os links pelo protocolo do registro, e
+/// registro é contabilidade do servidor (D2), não campo da entrada —
+/// por isso ele chega explicitamente, ao lado da entrada (SPEC-026).
 pub fn render_home(
     profile: &OperatorProfile,
-    entries: &[UniversalEntry],
+    entries: &[(UniversalEntry, Vec<SyndicationRecord>)],
     renderer: &dyn MarkdownRenderer,
 ) -> String {
     let mut body = String::new();
     body.push_str(&render_h_card(profile));
     body.push_str("<main class=\"h-feed\">\n");
-    for entry in entries.iter().filter(|entry| is_listable(entry)) {
-        body.push_str(&render_entry_fragment(profile, entry, None, renderer));
+    for (entry, syndications) in entries.iter().filter(|(entry, _)| is_listable(entry)) {
+        body.push_str(&render_entry_fragment(
+            profile,
+            entry,
+            syndications,
+            None,
+            renderer,
+        ));
     }
     body.push_str("</main>\n");
     page_shell(profile, profile.name(), Some(&profile.home_url()), &body)
@@ -162,6 +173,7 @@ pub fn render_home(
 pub fn render_entry_page(
     profile: &OperatorProfile,
     entry: &UniversalEntry,
+    syndications: &[SyndicationRecord],
     reactions: &[UniversalReaction],
     renderer: &dyn MarkdownRenderer,
 ) -> Option<String> {
@@ -178,6 +190,7 @@ pub fn render_entry_page(
     body.push_str(&render_entry_fragment(
         profile,
         entry,
+        syndications,
         Some(reactions),
         renderer,
     ));
@@ -195,6 +208,7 @@ pub fn render_entry_page(
 pub fn render_entry_fragment(
     profile: &OperatorProfile,
     entry: &UniversalEntry,
+    syndications: &[SyndicationRecord],
     reactions: Option<&[UniversalReaction]>,
     renderer: &dyn MarkdownRenderer,
 ) -> String {
@@ -305,8 +319,7 @@ pub fn render_entry_fragment(
         ));
     }
     // Sindicações publicadas: "publicado também em", com rel=syndication.
-    let syndicated: Vec<_> = entry
-        .syndications
+    let syndicated: Vec<_> = syndications
         .iter()
         .filter(|record| record.status == SyndicationStatus::Published)
         .filter_map(|record| {

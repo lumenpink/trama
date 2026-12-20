@@ -61,7 +61,9 @@ fn entry(domain: &str, slug: &str, body: &str) -> UniversalEntry {
         interaction: InteractionContext::default(),
         location: None,
         metadata: Default::default(),
-        syndications: vec![],
+        author: None,
+        content_warning: None,
+        syndicated: vec![],
         extensions: Default::default(),
     }
 }

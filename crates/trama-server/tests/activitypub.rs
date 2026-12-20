@@ -36,7 +36,9 @@ fn entry(slug: &str, entry_type: EntryType, visibility: Visibility, day: u32) ->
         interaction,
         location: None,
         metadata: Default::default(),
-        syndications: vec![],
+        author: None,
+        content_warning: None,
+        syndicated: vec![],
         extensions: Default::default(),
     }
 }

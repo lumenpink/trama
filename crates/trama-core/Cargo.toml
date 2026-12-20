@@ -5,12 +5,14 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Núcleo de domínio do Trama: modelo canônico UniversalEntry/UniversalReaction, validador e traits de fronteira, sem I/O concreto"
+description = "Núcleo de domínio do Trama: casca fina sobre o modelo universal do Tekó (pin exato), traits de fronteira e a contabilidade de sindicação do servidor, sem I/O concreto"
 
 [lints]
 workspace = true
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
+teko = { version = "=0.1.0-dev.1", registry = "gambi" }
+
+[dev-dependencies]
 serde_json = "1.0"
-thiserror = "2.0"

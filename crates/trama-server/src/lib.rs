@@ -628,6 +628,15 @@ async fn home(Extension(state): Extension<Arc<AppState>>) -> Response {
     };
     // Stream generoso; a filtragem por visibilidade é do adapter.
     let entries = state.store.recent_entries(50).unwrap_or_default();
+    // Registros de sindicação ao lado de cada entrada: a renderização
+    // rotula os links pelo protocolo do registro (SPEC-026).
+    let entries: Vec<_> = entries
+        .into_iter()
+        .map(|entry| {
+            let syndications = state.store.syndications_of(&entry.id).unwrap_or_default();
+            (entry, syndications)
+        })
+        .collect();
     // Descoberta IndieAuth (#28): os endpoints de autorização e de
     // token entram como link-values no MESMO Link header do
     // webmention; as tags <link> equivalentes o adapter emite no HTML.
@@ -700,7 +709,8 @@ async fn entry_page(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    match render_entry_page(&profile, &entry, &reactions, &JoajuRenderer) {
+    let syndications = state.store.syndications_of(&entry.id).unwrap_or_default();
+    match render_entry_page(&profile, &entry, &syndications, &reactions, &JoajuRenderer) {
         Some(html) => ([webmention_link_header(&profile)], Html(html)).into_response(),
         None => not_found().await,
     }

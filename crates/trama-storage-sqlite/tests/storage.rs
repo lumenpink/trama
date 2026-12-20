@@ -27,15 +27,23 @@ fn entrada(id: &str, slug: &str) -> UniversalEntry {
         interaction: InteractionContext::default(),
         location: None,
         metadata: Default::default(),
-        syndications: vec![SyndicationRecord {
-            protocol: Protocol::ActivityPub,
-            external_id: format!("https://lumen.pink/ap/objects/{id}"),
-            external_cid: Some("cid-123".to_string()),
-            public_url: None,
-            status: SyndicationStatus::Published,
-            synced_at: "2026-12-13T12:01:00Z".to_string(),
-        }],
+        author: None,
+        content_warning: None,
+        syndicated: vec![],
         extensions: Default::default(),
+    }
+}
+
+/// O registro de sindicação da fixture: contabilidade do servidor,
+/// gravado pela porta própria — não mora mais na entrada (D2).
+fn registro(id: &str) -> SyndicationRecord {
+    SyndicationRecord {
+        protocol: Protocol::ActivityPub,
+        external_id: format!("https://lumen.pink/ap/objects/{id}"),
+        external_cid: Some("cid-123".to_string()),
+        public_url: None,
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-13T12:01:00Z".to_string(),
     }
 }
 
@@ -63,8 +71,13 @@ fn reacao(id: &str, entry_id: &str, external_id: &str) -> UniversalReaction {
 #[test]
 fn round_trip_de_entrada_com_sindicacao() {
     let store = SqliteStore::open_in_memory().unwrap();
-    let entry = entrada("e1", "primeira-nota");
+    let mut entry = entrada("e1", "primeira-nota");
+    // O fato público (a URL sindicada) mora na entrada; o registro que
+    // o produziu mora na tabela e é gravado pela porta (SPEC-026, D2).
+    // Na leitura, o `syndicated` é derivado do registro Published.
+    entry.syndicated = vec!["https://lumen.pink/ap/objects/e1".to_string()];
     store.save_entry(&entry).unwrap();
+    store.record_syndication("e1", &registro("e1")).unwrap();
 
     let lida = store.entry_by_id("e1").unwrap().unwrap();
     assert_eq!(lida, entry);

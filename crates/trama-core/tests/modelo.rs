@@ -84,7 +84,7 @@ fn validador_recebe_os_slugs_reservados_do_servidor() {
 }
 
 #[test]
-fn entrada_round_trip_json() {
+fn entrada_completa_round_trip_json() {
     let entrada = entrada_completa();
     let json = serde_json::to_string(&entrada).unwrap();
     assert!(json.contains("\"entry_type\":\"photo\""));

@@ -18,6 +18,7 @@ use trama_adapter_activitypub::{delete_activity, entry_activity, update_activity
 use trama_adapter_indieweb::{entry_collection, JoajuRenderer};
 use trama_core::{
     EntryType, EntryValidator, InteractionContext, MediaAttachment, UniversalEntry, Visibility,
+    RESERVED_SLUGS,
 };
 use trama_storage_sqlite::SqliteStore;
 
@@ -304,7 +305,9 @@ pub fn create_entry(
         interaction: InteractionContext::default(),
         location: None,
         metadata: Default::default(),
-        syndications: Vec::new(),
+        author: None,
+        content_warning: None,
+        syndicated: Vec::new(),
         extensions: Default::default(),
     };
     apply_draft(&mut entry, draft);
@@ -315,7 +318,7 @@ pub fn create_entry(
         entry_collection(entry.entry_type),
         entry.slug
     );
-    EntryValidator::validate(&entry)
+    EntryValidator::validate(&entry, RESERVED_SLUGS)
         .map_err(|error| CreateEntryError::Validation(error.to_string()))?;
     state
         .store
