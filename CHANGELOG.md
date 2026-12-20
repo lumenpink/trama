@@ -266,6 +266,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   navegador enviaria a partir do `<form>`) e exige os escopos no
   resgate do código; a suíte antiga montava o corpo à mão e não
   pegava o defeito.
+- Correção do consentimento IndieAuth aprovada e mergeada em
+  2026-12-20 (PR #75).
 
 ## [0.1.0] — 2026-12-13
 
