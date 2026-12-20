@@ -250,6 +250,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   campos do modelo. Comportamento observável do servidor
   inalterado; payloads antigos com `syndications` embutido
   continuam legíveis.
+- Consumo do Tekó pelo Trama aprovado e mergeado em 2026-12-20
+  (PR #72).
 
 ## [0.1.0] — 2026-12-13
 
