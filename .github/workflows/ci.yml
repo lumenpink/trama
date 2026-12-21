@@ -1,0 +1,89 @@
+# CI do Trama no GitHub Actions — checks (portão de merge) e, quando
+# ativado, publish da imagem. Contrato: docs/dev/ci-github.md
+# Desde o #81 (molde mocambo#99) esta é a ÚNICA esteira: a Gambi não
+# roda mais workflow deste repo (Actions desligado, #220) e o
+# .forgejo/workflows foi removido.
+# Desacoplamento (regra de 2026-12-21): nenhum endereço da fábrica
+# hardcoded — a imagem publicada deriva de github.repository e o
+# publish só acontece com a variável de repo IMAGE_PUBLISH=true;
+# sem ela o job é pulado como verde e um clone limpo roda verde.
+name: "CI"
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: "Rust Test, Lint & Conformidade (GOST-CI)"
+    # Guarda: se a Forgejo ler este arquivo pelo fallback, o job é pulado.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/lumenpink/gost-ci-rust:latest
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Em job de contêiner o safe.directory que o checkout registra
+      # vale só pra HOME temporária dele; sem registrar de novo, o git
+      # do contêiner recusa o workspace por dubious ownership.
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # Hooks do Maestro logo depois do clone, pra KOLLONTAI-018 não
+      # falhar no ambiente da CI (padrão do iranse/Tekó).
+      - name: "Instalar hooks do Maestro (KOLLONTAI-018)"
+        run: cccp hook --install
+
+      - name: "Format Check"
+        run: cargo fmt --check
+
+      - name: "Clippy Check (Zero Warnings)"
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: "Run Tests"
+        run: cargo test --workspace
+
+      - name: "GOST Compliance Audit"
+        run: cccp check --strict
+
+  image:
+    name: "Container Build & Publish (GHCR)"
+    if: >-
+      github.server_url == 'https://github.com' &&
+      vars.IMAGE_PUBLISH == 'true' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+
+      - name: "Log in to GHCR"
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: "Build & Push Docker Image"
+        run: |
+          VERSION="$(cat VERSION)"
+          IMAGE="ghcr.io/${{ github.repository }}"
+          docker build -t "$IMAGE:$VERSION" -t "$IMAGE:sha-${{ github.sha }}" -f ./Dockerfile .
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:sha-${{ github.sha }}"
