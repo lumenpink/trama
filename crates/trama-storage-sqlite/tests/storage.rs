@@ -505,13 +505,13 @@ fn banco_em_arquivo_persiste_e_migra_uma_vez() {
 
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9);
+        assert_eq!(store.schema_version().unwrap(), 10);
         store.save_entry(&entrada("e1", "nota")).unwrap();
     }
     {
         // Reabrir não reaplica migração nem perde dado.
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9);
+        assert_eq!(store.schema_version().unwrap(), 10);
         assert!(store.entry_by_id("e1").unwrap().is_some());
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -701,6 +701,80 @@ fn syndications_of_devolve_os_registros_gravados() {
     let registro = registro("e1");
     store.record_syndication("e1", &registro).unwrap();
     assert_eq!(store.syndications_of("e1").unwrap(), vec![registro]);
+}
+
+#[test]
+fn copias_do_mesmo_protocolo_coexistem_por_entrada() {
+    // #76 (SPEC-028): as cópias declaradas via Micropub são N URLs
+    // sob o mesmo protocolo (`indie_web`) na mesma entrada — a
+    // chave `(entry_id, protocol, external_id)` as guarda todas, e
+    // o `syndicated` derivado as devolve todas.
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    let declarada = |url: &str| SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: url.to_string(),
+        external_cid: None,
+        public_url: Some(url.to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-20T12:01:00Z".to_string(),
+    };
+    store
+        .record_syndication("e1", &declarada("https://www.instagram.com/p/1/"))
+        .unwrap();
+    store
+        .record_syndication("e1", &declarada("https://www.threads.com/@lumen/post/2"))
+        .unwrap();
+    store
+        .record_syndication("e1", &declarada("https://facebook.com/100/posts/3"))
+        .unwrap();
+
+    assert_eq!(store.syndications_of("e1").unwrap().len(), 3);
+    let lida = store.entry_by_id("e1").unwrap().unwrap();
+    assert_eq!(
+        lida.syndicated,
+        vec![
+            "https://www.instagram.com/p/1/".to_string(),
+            "https://www.threads.com/@lumen/post/2".to_string(),
+            "https://facebook.com/100/posts/3".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn remove_syndication_apaga_so_a_copia_nomeada() {
+    // #76 (SPEC-028): a sincronização do update Micropub remove
+    // cópia por cópia, sem tocar nas outras do mesmo protocolo.
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    let declarada = |url: &str| SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: url.to_string(),
+        external_cid: None,
+        public_url: Some(url.to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-20T12:01:00Z".to_string(),
+    };
+    store
+        .record_syndication("e1", &declarada("https://www.instagram.com/p/1/"))
+        .unwrap();
+    store
+        .record_syndication("e1", &declarada("https://www.threads.com/@lumen/post/2"))
+        .unwrap();
+
+    assert!(store
+        .remove_syndication("e1", Protocol::IndieWeb, "https://www.instagram.com/p/1/")
+        .unwrap());
+    // Segunda remoção da mesma cópia: nada para remover.
+    assert!(!store
+        .remove_syndication("e1", Protocol::IndieWeb, "https://www.instagram.com/p/1/")
+        .unwrap());
+    let restantes = store.syndications_of("e1").unwrap();
+    assert_eq!(restantes.len(), 1);
+    assert_eq!(
+        restantes[0].external_id,
+        "https://www.threads.com/@lumen/post/2"
+    );
 }
 
 #[test]

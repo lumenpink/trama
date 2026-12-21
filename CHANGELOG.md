@@ -262,6 +262,23 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Corrigido
 
+- Micropub descartava a `syndication` (#76, SPEC-028): o create
+  com `properties.syndication` devolvia `201` e criava a entrada,
+  mas a propriedade sumia — nem o `q=source` a devolvia, nem a
+  página renderizava os `u-syndication`. A escrita agora é
+  completa: o create (JSON e form) lê a propriedade e grava um
+  registro `indie_web` por URL declarada; URL não absoluta é
+  erro nomeado do validador, nunca descarte silencioso. O update
+  ganha a propriedade no vocabulário editável — `add`/`replace`/
+  `delete` governam o conjunto declarado, sem tocar nos
+  registros de pipeline — e o `q=source` emite a lista derivada.
+  No storage, a migração 10 alarga a chave de `syndications`
+  para `(entry_id, protocol, external_id)`: várias cópias do
+  mesmo protocolo por entrada, como as cópias declaradas e os
+  chunks da SPEC-006 pedem. Testes novos submetem o create como
+  um cliente real e conferem `q=source` e HTML renderizado.
+- Escrita da `syndication` pelo Micropub aprovada e mergeada em
+  2026-12-21 (PR #78).
 - Consentimento IndieAuth sem escopos (#74, SPEC-027): as caixas
   de escopo da página de consentimento eram renderizadas **fora**
   do `<form>` de decisão, então o navegador nunca as enviava no

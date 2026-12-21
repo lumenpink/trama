@@ -579,6 +579,27 @@ impl SqliteStore {
         upsert_syndication(&conn, entry_id, record)
     }
 
+    /// Remove o registro de uma cópia (`entry_id`, `protocol`,
+    /// `external_id`): a metade destrutiva da sincronização das
+    /// cópias declaradas no update Micropub (#76, SPEC-028).
+    /// Devolve se havia registro para remover.
+    pub fn remove_syndication(
+        &self,
+        entry_id: &str,
+        protocol: Protocol,
+        external_id: &str,
+    ) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "DELETE FROM syndications
+                 WHERE entry_id = ?1 AND protocol = ?2 AND external_id = ?3",
+                params![entry_id, protocol.as_str(), external_id],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
     /// Os registros de sindicação de uma entrada, na ordem da tabela —
     /// a leitura de quem precisa da contabilidade (a renderização rotula
     /// os links pelo protocolo do registro, SPEC-026).
@@ -1989,7 +2010,7 @@ fn upsert_syndication(conn: &Connection, entry_id: &str, record: &SyndicationRec
         "INSERT INTO syndications
              (entry_id, protocol, external_id, external_cid, public_url, status, synced_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7)
-         ON CONFLICT (entry_id, protocol) DO UPDATE SET
+         ON CONFLICT (entry_id, protocol, external_id) DO UPDATE SET
              external_id = excluded.external_id,
              external_cid = excluded.external_cid,
              public_url = excluded.public_url,
@@ -2085,7 +2106,7 @@ fn load_syndications(conn: &Connection, entry_id: &str) -> Result<Vec<Syndicatio
     let mut stmt = conn
         .prepare(
             "SELECT protocol, external_id, external_cid, public_url, status, synced_at
-             FROM syndications WHERE entry_id = ?1 ORDER BY protocol ASC",
+             FROM syndications WHERE entry_id = ?1 ORDER BY protocol ASC, rowid ASC",
         )
         .map_err(map_err)?;
     let records = stmt
