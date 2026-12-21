@@ -271,7 +271,7 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   chunks da SPEC-006 pedem. Testes novos submetem o create como
   um cliente real e conferem `q=source` e HTML renderizado.
 - Escrita da `syndication` pelo Micropub aprovada e mergeada em
-  2026-12-21 (PR #77).
+  2026-12-21 (PR #78).
 - Consentimento IndieAuth sem escopos (#74, SPEC-027): as caixas
   de escopo da página de consentimento eram renderizadas **fora**
   do `<form>` de decisão, então o navegador nunca as enviava no
