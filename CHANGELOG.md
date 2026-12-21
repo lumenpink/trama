@@ -240,7 +240,9 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   mocambo#99): `.github/workflows/ci.yml` é o único workflow (checks
   como portão de merge; publish da imagem pro GHCR condicionado à
   variável `IMAGE_PUBLISH`) e `.forgejo/workflows/` foi removido.
-  Contrato em `docs/dev/ci-github.md`.
+  Contrato em `docs/dev/ci-github.md`. A auditoria de conformidade
+  roda em modo relatório até a norma conhecer a rota do GitHub
+  (gosplan#32) e as não conformidades pré-existentes serem sanadas.
 - O modelo universal de mensagens (UniversalEntry/UniversalReaction,
   validador e erros) sai do `trama-core` e passa a vir do crate
   **Tekó** (#71, SPEC-026), consumido com pin exato
