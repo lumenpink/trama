@@ -10,8 +10,16 @@ estancada do tulipa-infra#220) e `.forgejo/workflows/` foi removido.
 - **checks** — o portão de merge. Roda na imagem hermética
   `ghcr.io/lumenpink/gost-ci-rust`: `cccp hook --install`,
   `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo test --workspace`, `cccp check --strict`. Merge só com este
-  job verde lido no head exato da branch.
+  `cargo test --workspace` e, em **modo relatório** (não bloqueia),
+  `cccp check --strict`. Merge só com fmt/clippy/testes verdes lidos
+  no head exato da branch. A auditoria é relatório no molde do
+  Mocambo enquanto a norma não conhece a rota do GitHub (GOSPLAN-009
+  ainda exige `.forgejo/workflows`; cláusula em redação no
+  gosplan#32) e o repo carrega não conformidades anteriores à
+  migração, registradas no #81 (GOSPLAN-007 `site/`, GOSPLAN-008
+  banner, KOLLONTAI-011 termo proibido em documento histórico de
+  decisões). Sanadas elas e publicada a cláusula, a auditoria volta
+  a bloquear.
 - **image** — build do `Dockerfile` e push pro GHCR,
   `ghcr.io/<owner>/<repo>` derivado de `github.repository`, com as
   tags da VERSION canônica do commit e `sha-<SHA exato>`. Só em push
