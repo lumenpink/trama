@@ -13,8 +13,11 @@
 //!   moram na tabela própria e são remontadas na leitura.
 //! - Soft delete (`deleted_at`) em `entries` e tombstone em `reactions`:
 //!   apagar não pode fazer a coisa ressuscitar no próximo polling (ADR-004).
-//! - `syndications` tem unicidade `(entry_id, protocol)` além de
-//!   `(protocol, external_id)`: uma cópia por protocolo, resolvível de volta.
+//! - `syndications` nasceu com unicidade `(entry_id, protocol)`
+//!   além de `(protocol, external_id)`; a migração 10 (#76,
+//!   SPEC-028) alargou a chave para `(entry_id, protocol,
+//!   external_id)` — várias cópias por protocolo na mesma
+//!   entrada, resolvível de volta pela unicidade que ficou.
 //! - `federation_queue` é por entrada + protocolo + destino (inbox no AP),
 //!   com unicidade parcial entre itens ativos, status e lease para claim
 //!   atômico do worker.
@@ -40,7 +43,40 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_7,
     MIGRATION_8,
     MIGRATION_9,
+    MIGRATION_10,
 ];
+
+/// Escrita da `syndication` pelo Micropub (ticket #76, SPEC-028):
+/// uma entrada pode ter **várias** cópias sob o mesmo protocolo —
+/// as URLs declaradas pela autora (POSSE retroativo) são N
+/// registros `indie_web` na mesma entrada, e a SPEC-006 já previa
+/// vários registros por entrada para os chunks de um fio. A chave
+/// `(entry_id, protocol)` não comporta nenhuma das duas; a tabela
+/// é recriada com a chave `(entry_id, protocol, external_id)`,
+/// copiando os dados, como nas migrações 3/6/7. A unicidade
+/// `(protocol, external_id)` — a resolução de volta — não muda.
+const MIGRATION_10: &str = r#"
+CREATE TABLE syndications_new (
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    protocol TEXT NOT NULL CHECK (protocol IN (__PROTOCOLS__)),
+    external_id TEXT NOT NULL,
+    external_cid TEXT,
+    public_url TEXT,
+    status TEXT NOT NULL DEFAULT 'published'
+        CHECK (status IN ('pending','published','failed','deleted')),
+    synced_at TEXT NOT NULL,
+    PRIMARY KEY (entry_id, protocol, external_id),
+    UNIQUE (protocol, external_id)
+);
+INSERT INTO syndications_new
+    (entry_id, protocol, external_id, external_cid, public_url, status, synced_at)
+SELECT entry_id, protocol, external_id, external_cid, public_url, status, synced_at
+FROM syndications;
+DROP TABLE syndications;
+ALTER TABLE syndications_new RENAME TO syndications;
+CREATE INDEX idx_syndications_cid ON syndications(protocol, external_cid)
+    WHERE external_cid IS NOT NULL;
+"#;
 
 /// IndieAuth (ticket #30, SPEC-014): o access token emitido pelo
 /// token endpoint mora no mesmo cofre dos tokens de API, então a

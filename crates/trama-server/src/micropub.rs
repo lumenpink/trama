@@ -42,8 +42,8 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use trama_core::{
-    EntryType, EntryValidator, InteractionContext, MediaAttachment, MediaKind, UniversalEntry,
-    Visibility, RESERVED_SLUGS,
+    EntryType, EntryValidator, InteractionContext, MediaAttachment, MediaKind, Protocol,
+    SyndicationRecord, SyndicationStatus, UniversalEntry, Visibility, RESERVED_SLUGS,
 };
 use trama_media::MediaError;
 
@@ -239,6 +239,7 @@ struct MicropubFields {
     published: Option<String>,
     visibility: Option<String>,
     photos: Vec<PhotoInput>,
+    syndication: Vec<String>,
     interaction: InteractionInput,
 }
 
@@ -282,6 +283,17 @@ fn fields_to_draft(fields: MicropubFields) -> Result<EntryDraft, String> {
             .published
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()),
+        // As cópias declaradas, limpas como as categorias. Valor
+        // presente mas inválido (sem esquema, p.ex.) NÃO é
+        // filtrado aqui: quem o recusa, com erro nomeado, é o
+        // validador do core sobre o `syndicated` da entrada
+        // (#76, SPEC-028) — descartar em silêncio, nunca.
+        syndicated: fields
+            .syndication
+            .into_iter()
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty())
+            .collect(),
     })
 }
 
@@ -318,6 +330,7 @@ fn draft_from_form(pairs: &[(String, String)]) -> Result<EntryDraft, String> {
             "visibility" => fields.visibility = Some(value),
             "photo[]" | "photo" => photo_urls.push(value),
             "photo_alt" => photo_alts.push(value),
+            "syndication[]" | "syndication" => fields.syndication.push(value),
             "in-reply-to" | "in-reply-to[]" => {
                 fields.interaction.declare(InteractionFamily::Reply, value)
             }
@@ -444,6 +457,10 @@ fn draft_from_json(value: &serde_json::Value) -> Result<EntryDraft, String> {
             .into_iter()
             .filter_map(photo_from_json)
             .collect(),
+        syndication: property_list(properties, "syndication")
+            .into_iter()
+            .filter_map(property_text)
+            .collect(),
         interaction: InteractionInput::default(),
     };
     // Interações (#43): a presença da chave declara a família
@@ -555,7 +572,7 @@ fn push_op(list: &mut Vec<(String, Vec<PropValue>)>, prop: &str, value: PropValu
 /// As propriedades que o update conhece — o vocabulário da
 /// criação (#40/#41). Fora dele é erro nomeado: ignorar em
 /// silêncio um campo que o cliente acha que editou mentiria.
-const EDITABLE_PROPERTIES: [&str; 7] = [
+const EDITABLE_PROPERTIES: [&str; 8] = [
     "name",
     "content",
     "summary",
@@ -563,6 +580,7 @@ const EDITABLE_PROPERTIES: [&str; 7] = [
     "published",
     "visibility",
     "photo",
+    "syndication",
 ];
 
 fn check_property(prop: &str) -> Result<(), String> {
@@ -798,6 +816,15 @@ struct UpdateState {
     visibility: Visibility,
     visibility_changed: bool,
     attachments: Vec<MediaAttachment>,
+    /// As cópias **declaradas** da entrada (os registros
+    /// `indie_web` gravados por esta porta, #76/SPEC-028): é
+    /// este conjunto que as operações sobre `syndication`
+    /// governam. Registros de pipeline, de outros protocolos,
+    /// não passam por aqui. Quem monta o estado (`micropub_update`)
+    /// semeia o conjunto a partir da tabela; o `from_entry` não
+    /// tem a tabela e nasce vazio.
+    syndicated: Vec<String>,
+    syndicated_changed: bool,
 }
 
 impl UpdateState {
@@ -812,6 +839,8 @@ impl UpdateState {
             visibility: entry.visibility,
             visibility_changed: false,
             attachments: entry.attachments.clone(),
+            syndicated: Vec::new(),
+            syndicated_changed: false,
         }
     }
 
@@ -852,6 +881,18 @@ impl UpdateState {
             "photo" => {
                 self.attachments = values.iter().map(PropValue::photo_attachment).collect();
             }
+            "syndication" => {
+                // O conjunto declarado passa a ser exatamente o
+                // dos valores, sem repetição (#76, SPEC-028).
+                let mut urls: Vec<String> = Vec::new();
+                for url in text_list(values) {
+                    if !urls.contains(&url) {
+                        urls.push(url);
+                    }
+                }
+                self.syndicated = urls;
+                self.syndicated_changed = true;
+            }
             _ => return Err(format!("propriedade não suportada no update: {prop}")),
         }
         Ok(())
@@ -877,6 +918,16 @@ impl UpdateState {
                 }
                 Ok(())
             }
+            // Lista declarada: anexa sem duplicar, como `category`.
+            "syndication" => {
+                for url in text_list(values) {
+                    if !self.syndicated.contains(&url) {
+                        self.syndicated.push(url);
+                    }
+                }
+                self.syndicated_changed = true;
+                Ok(())
+            }
             // Valor único não tem a que anexar: `add` é `replace`.
             _ => self.replace(prop, values),
         }
@@ -891,6 +942,11 @@ impl UpdateState {
             "photo" => {
                 let urls: Vec<String> = values.iter().map(PropValue::as_text).collect();
                 self.attachments.retain(|a| !urls.contains(&a.url));
+            }
+            "syndication" => {
+                let remove = text_list(values);
+                self.syndicated.retain(|url| !remove.contains(url));
+                self.syndicated_changed = true;
             }
             "name" => {
                 if self
@@ -950,6 +1006,10 @@ impl UpdateState {
             "content" => self.content = String::new(),
             "category" => self.categories.clear(),
             "photo" => self.attachments.clear(),
+            "syndication" => {
+                self.syndicated.clear();
+                self.syndicated_changed = true;
+            }
             "published" | "visibility" => {
                 return Err(format!(
                     "a propriedade {prop} não pode ser removida; use replace para trocá-la"
@@ -959,6 +1019,41 @@ impl UpdateState {
         }
         Ok(())
     }
+}
+
+/// A URL pública de um registro de sindicação: o `public_url`
+/// quando existe; senão o `external_id`, quando ele próprio é
+/// http(s) — a mesma seleção da derivação do storage (SPEC-026).
+fn syndication_url(record: &SyndicationRecord) -> Option<String> {
+    let candidate = record
+        .public_url
+        .as_deref()
+        .unwrap_or(record.external_id.as_str());
+    let trimmed = candidate.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// As cópias **declaradas** de uma entrada: os registros
+/// `indie_web` publicados, na ordem da tabela (#76, SPEC-028).
+/// É o conjunto que o update de `syndication` governa; registros
+/// de pipeline, de outros protocolos, ficam fora.
+fn declared_syndications(state: &AppState, entry_id: &str) -> Vec<String> {
+    state
+        .store
+        .syndications_of(entry_id)
+        .unwrap_or_default()
+        .iter()
+        .filter(|record| {
+            record.protocol == Protocol::IndieWeb
+                && record.status == SyndicationStatus::Published
+        })
+        .filter_map(syndication_url)
+        .collect()
 }
 
 /// `action=update`: monta o estado editado sobre o post atual e
@@ -978,10 +1073,16 @@ fn micropub_update(state: &AppState, url: &str, ops: UpdateOps) -> Response {
         Ok(Resolved::Missing) => return post_not_found(),
         Err(response) => return response,
     };
+    // O conjunto declarado nasce da tabela, não da entrada: é
+    // sobre ele que as operações de `syndication` trabalham.
+    let declared_before = declared_syndications(state, &entry.id);
     let mut update = UpdateState::from_entry(&entry);
+    update.syndicated = declared_before.clone();
     if let Err(message) = update.apply(ops) {
         return invalid_request(&message);
     }
+    let syndicated_changed = update.syndicated_changed;
+    let declared_after = update.syndicated.clone();
     let was_live = is_live(&entry);
     let was_draft = is_draft(&entry);
     let published_changed = update.published_changed;
@@ -1007,9 +1108,31 @@ fn micropub_update(state: &AppState, url: &str, ops: UpdateOps) -> Response {
         // ele sai do rascunho para a visibilidade declarada.
         draft: was_draft && !update.visibility_changed,
         published_at: None,
+        // A edição não passa pela criação: o conjunto declarado
+        // é sincronizado com a tabela mais abaixo, não pelo
+        // rascunho (#76, SPEC-028).
+        syndicated: Vec::new(),
     };
     let mut entry = entry;
     apply_draft(&mut entry, draft);
+    if syndicated_changed {
+        // O `syndicated` que o validador confere é a união de
+        // sempre — cópias de pipeline intactas — com o conjunto
+        // declarado NOVO no lugar do antigo: URL declarada
+        // inválida é recusada pelo mesmo validador do create.
+        let mut uniao: Vec<String> = entry
+            .syndicated
+            .iter()
+            .filter(|url| !declared_before.contains(url))
+            .cloned()
+            .collect();
+        for url in &declared_after {
+            if !uniao.contains(url) {
+                uniao.push(url.clone());
+            }
+        }
+        entry.syndicated = uniao;
+    }
     enrich_local_media(state, &mut entry);
     // O `apply_draft` não toca a data (a criação a fixa antes
     // dele); `published` substituído é aplicado aqui, como o
@@ -1028,10 +1151,56 @@ fn micropub_update(state: &AppState, url: &str, ops: UpdateOps) -> Response {
             "falha ao gravar a entrada",
         );
     }
+    if syndicated_changed {
+        // Sincroniza a tabela com o conjunto declarado novo:
+        // saem os registros que não estão mais, entram os novos.
+        // Sem operação sobre `syndication`, nada aqui roda e
+        // nenhum registro muda (#76, SPEC-028).
+        let sync = sync_declared_syndications(state, &entry, &declared_before, &declared_after);
+        if sync.is_err() {
+            return micropub_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "falha ao sincronizar as cópias declaradas",
+            );
+        }
+    }
     if is_live(&entry) {
         publish_effects(state, &entry, was_live);
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// A sincronização das cópias declaradas de um update: remove os
+/// registros `indie_web` que saíram do conjunto e grava os que
+/// entraram, pela porta própria do storage.
+fn sync_declared_syndications(
+    state: &AppState,
+    entry: &UniversalEntry,
+    declared_before: &[String],
+    declared_after: &[String],
+) -> Result<(), trama_core::CoreError> {
+    for url in declared_before {
+        if !declared_after.contains(url) {
+            state
+                .store
+                .remove_syndication(&entry.id, Protocol::IndieWeb, url)?;
+        }
+    }
+    for url in declared_after {
+        if !declared_before.contains(url) {
+            let record = SyndicationRecord {
+                protocol: Protocol::IndieWeb,
+                external_id: url.clone(),
+                external_cid: None,
+                public_url: Some(url.clone()),
+                status: SyndicationStatus::Published,
+                synced_at: now(),
+            };
+            state.store.record_syndication(&entry.id, &record)?;
+        }
+    }
+    Ok(())
 }
 
 /// `action=delete`: a exclusão do painel por outra porta — o
@@ -1303,6 +1472,15 @@ fn micropub_source(state: &AppState, url: &str) -> Response {
         .collect();
     if !photos.is_empty() {
         properties.insert("photo".to_string(), serde_json::Value::Array(photos));
+    }
+    // As cópias publicadas, derivadas dos registros na leitura
+    // (SPEC-026): o round-trip da propriedade que o create e o
+    // update escrevem (#76, SPEC-028).
+    if !entry.syndicated.is_empty() {
+        properties.insert(
+            "syndication".to_string(),
+            serde_json::json!(entry.syndicated),
+        );
     }
     properties.insert(
         "visibility".to_string(),

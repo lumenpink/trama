@@ -656,6 +656,9 @@ fn draft_from_form(form: &EntryForm) -> Result<EntryDraft, String> {
         visibility,
         draft: form.draft.is_some(),
         published_at: None,
+        // O painel não declara cópias: quem declara é o Micropub
+        // (#76, SPEC-028).
+        syndicated: Vec::new(),
     })
 }
 
