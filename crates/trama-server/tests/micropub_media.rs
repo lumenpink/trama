@@ -384,8 +384,9 @@ async fn foto_por_form_com_alt_aparece_na_pagina_canonica() {
     .await;
     assert_eq!(created.status, 201, "{}", created.text());
     let location = created.header("location").expect("201 sem Location");
-    // O slug é o do `slugify` da casa (só ASCII): "sofá" vira "sof".
-    assert_eq!(location, format!("{BASE}/photos/tobias-dormindo-no-sof"));
+    // O slug é o do `slugify` da casa: desde o #80 a letra acentuada
+    // translitera pro correlato ASCII — "sofá" vira "sofa".
+    assert_eq!(location, format!("{BASE}/photos/tobias-dormindo-no-sofa"));
 
     let page = get(addr, path_of(location)).await;
     assert_eq!(page.status, 200, "{}", page.text());

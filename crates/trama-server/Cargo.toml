@@ -37,6 +37,9 @@ toml = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 url = "2.5"
 rand = "0.8"
+# Transliteração do slug (#80): decomposição Unicode (NFD) pra letra
+# acentuada virar o correlato ASCII antes de virar separador.
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "io-util"] }

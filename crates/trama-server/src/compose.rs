@@ -38,10 +38,25 @@ pub(crate) fn random_hex(prefix: &str) -> String {
     format!("{prefix}-{}", hex(&bytes))
 }
 
+/// Deriva o slug (endereço canônico) da semente — título ou corpo.
+/// Regra da SPEC-009 (#80): só a primeira frase/linha entra (corta no
+/// primeiro `.` ou no primeiro enter); a transliteração é por
+/// decomposição Unicode (NFD) sem as marcas combinantes, pra letra
+/// acentuada virar o correlato ASCII em vez de mutilar a palavra; o
+/// restante não-alfanumérico vira `-`, com repetições colapsadas e
+/// pontas aparadas. Endereço já publicado nunca muda: a regra vale
+/// só pra derivação nova.
 pub(crate) fn slugify(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+
+    let seed = text.split(['.', '\n']).next().unwrap_or("");
     let mut slug = String::new();
     let mut last_dash = true;
-    for ch in text.chars().take(80) {
+    for ch in seed
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .take(80)
+    {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
             last_dash = false;
