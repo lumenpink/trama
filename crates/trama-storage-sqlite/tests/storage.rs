@@ -704,6 +704,44 @@ fn syndications_of_devolve_os_registros_gravados() {
 }
 
 #[test]
+fn copias_do_mesmo_protocolo_coexistem_por_entrada() {
+    // #76 (SPEC-028): as cópias declaradas via Micropub são N URLs
+    // sob o mesmo protocolo (`indie_web`) na mesma entrada — a
+    // chave `(entry_id, protocol, external_id)` as guarda todas, e
+    // o `syndicated` derivado as devolve todas.
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    let declarada = |url: &str| SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: url.to_string(),
+        external_cid: None,
+        public_url: Some(url.to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-20T12:01:00Z".to_string(),
+    };
+    store
+        .record_syndication("e1", &declarada("https://www.instagram.com/p/1/"))
+        .unwrap();
+    store
+        .record_syndication("e1", &declarada("https://www.threads.com/@lumen/post/2"))
+        .unwrap();
+    store
+        .record_syndication("e1", &declarada("https://facebook.com/100/posts/3"))
+        .unwrap();
+
+    assert_eq!(store.syndications_of("e1").unwrap().len(), 3);
+    let lida = store.entry_by_id("e1").unwrap().unwrap();
+    assert_eq!(
+        lida.syndicated,
+        vec![
+            "https://www.instagram.com/p/1/".to_string(),
+            "https://www.threads.com/@lumen/post/2".to_string(),
+            "https://facebook.com/100/posts/3".to_string(),
+        ]
+    );
+}
+
+#[test]
 fn leitura_incluindo_apagadas_enxerga_tombstone() {
     let store = SqliteStore::open_in_memory().unwrap();
     store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
