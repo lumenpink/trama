@@ -236,6 +236,11 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Alterado
 
+- A esteira de CI migra da Gambi pro GitHub Actions (#81, molde
+  mocambo#99): `.github/workflows/ci.yml` é o único workflow (checks
+  como portão de merge; publish da imagem pro GHCR condicionado à
+  variável `IMAGE_PUBLISH`) e `.forgejo/workflows/` foi removido.
+  Contrato em `docs/dev/ci-github.md`.
 - O modelo universal de mensagens (UniversalEntry/UniversalReaction,
   validador e erros) sai do `trama-core` e passa a vir do crate
   **Tekó** (#71, SPEC-026), consumido com pin exato
