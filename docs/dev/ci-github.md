@@ -23,7 +23,9 @@ estancada do tulipa-infra#220) e `.forgejo/workflows/` foi removido.
 - **image** — build do `Dockerfile` e push pro GHCR,
   `ghcr.io/<owner>/<repo>` derivado de `github.repository`, com as
   tags da VERSION canônica do commit e `sha-<SHA exato>`. Só em push
-  na `main` ou tag `v*`, depois dos checks.
+  na `main` ou tag `v*`, depois dos checks. A VERSION pode conter `+`
+  (metadado de build do SemVer), inválido em tag Docker/OCI: a tag de
+  versão usa a forma sanitizada (`+` por `-`), sem tocar na VERSION.
 
 ## Desacoplamento
 
