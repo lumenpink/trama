@@ -486,6 +486,64 @@ async fn update_de_syndication_nao_toca_registro_de_pipeline() {
 }
 
 #[tokio::test]
+async fn update_add_sobre_copia_declarada_falha_a_promove() {
+    // O conjunto declarado é o dos registros `indie_web`
+    // **publicados**: um registro declarado com status `failed`
+    // (a cópia ainda não se confirmou) está fora dele. Um `add`
+    // da mesma URL a promove — o sync grava o registro de novo,
+    // como publicado. Se o conjunto misturasse status (ou
+    // protocolo), o `add` seria no-op e a URL nunca apareceria.
+    let store = store();
+    let token = indieauth_token(&store, &["post:write"]);
+    let consulta = store.clone();
+    let addr = serve(store).await;
+    let url = cria_nota_do_nemo(addr, &token).await;
+
+    const FALHA: &str = "https://mastodon.exemplo/@lumen/999";
+    let (entry, _) = consulta
+        .entry_by_canonical_url_including_deleted(&url)
+        .unwrap()
+        .unwrap();
+    consulta
+        .record_syndication(
+            &entry.id,
+            &SyndicationRecord {
+                protocol: Protocol::IndieWeb,
+                external_id: FALHA.to_string(),
+                external_cid: None,
+                public_url: Some(FALHA.to_string()),
+                status: SyndicationStatus::Failed,
+                synced_at: NOW.to_string(),
+            },
+        )
+        .unwrap();
+    // Falha não é fato público: fora da lista derivada.
+    assert!(
+        !syndication_no_source(addr, &token, &url)
+            .await
+            .contains(&FALHA.to_string())
+    );
+
+    let updated = post_json(
+        addr,
+        Some(&bearer(&token)),
+        &serde_json::json!({
+            "action": "update",
+            "url": url,
+            "add": { "syndication": [FALHA] }
+        }),
+    )
+    .await;
+    assert_eq!(updated.status, 204, "{}", updated.body);
+    assert!(
+        syndication_no_source(addr, &token, &url)
+            .await
+            .contains(&FALHA.to_string()),
+        "o add devia promover a cópia declarada"
+    );
+}
+
+#[tokio::test]
 async fn update_com_url_de_syndication_invalida_e_erro_nomeado() {
     let store = store();
     let token = indieauth_token(&store, &["post:write"]);
