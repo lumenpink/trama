@@ -389,7 +389,10 @@ mod tests {
 
     #[test]
     fn slug_mantem_o_basico() {
-        assert_eq!(slugify("Tobias dormindo no sofá"), "tobias-dormindo-no-sofa");
+        assert_eq!(
+            slugify("Tobias dormindo no sofá"),
+            "tobias-dormindo-no-sofa"
+        );
         assert_eq!(slugify(""), "post");
         assert_eq!(slugify("..."), "post");
     }

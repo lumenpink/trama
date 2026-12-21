@@ -255,6 +255,16 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Corrigido
 
+- Endereço canônico (slug) das entradas (#80, SPEC-009): a
+  derivação engolia texto além da primeira frase/linha (varria a
+  semente inteira até o teto de 80 caracteres) e transformava
+  letra acentuada em separador, mutilando palavras em português
+  («não» virava `n-o`, «validação» virava `valida-o`). Agora o
+  slug corta no primeiro `.` ou no primeiro enter e translitera
+  por decomposição Unicode (NFD) sem marcas combinantes — «Eu não
+  resisto a nós dois. Nunca resisti.» vira
+  `eu-nao-resisto-a-nos-dois`. Endereços já publicados não mudam;
+  a regra vale pra derivação nova.
 - Consentimento IndieAuth sem escopos (#74, SPEC-027): as caixas
   de escopo da página de consentimento eram renderizadas **fora**
   do `<form>` de decisão, então o navegador nunca as enviava no
