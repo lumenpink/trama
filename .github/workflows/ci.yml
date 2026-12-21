@@ -89,7 +89,11 @@ jobs:
       - name: "Build & Push Docker Image"
         run: |
           VERSION="$(cat VERSION)"
+          # A VERSION canônica pode conter '+' (metadado de build do
+          # SemVer), inválido em tag Docker/OCI: a tag usa a forma
+          # sanitizada ('+' -> '-'); a VERSION do repo não muda.
+          VERSION_TAG="${VERSION//+/-}"
           IMAGE="ghcr.io/${{ github.repository }}"
-          docker build -t "$IMAGE:$VERSION" -t "$IMAGE:sha-${{ github.sha }}" -f ./Dockerfile .
-          docker push "$IMAGE:$VERSION"
+          docker build -t "$IMAGE:$VERSION_TAG" -t "$IMAGE:sha-${{ github.sha }}" -f ./Dockerfile .
+          docker push "$IMAGE:$VERSION_TAG"
           docker push "$IMAGE:sha-${{ github.sha }}"
