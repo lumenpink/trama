@@ -329,3 +329,53 @@ pub fn create_entry(
     }
     Ok(entry)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::slugify;
+
+    // #80: o endereço canônico usa só a primeira frase/linha da
+    // semente — o corte é no primeiro `.` ou no primeiro enter.
+    #[test]
+    fn slug_corta_na_primeira_frase() {
+        assert_eq!(
+            slugify("Eu não resisto a nós dois. Nunca resisti. E nem tento."),
+            "eu-nao-resisto-a-nos-dois"
+        );
+    }
+
+    #[test]
+    fn slug_corta_no_primeiro_enter() {
+        assert_eq!(
+            slugify("Primeira linha do post\nsegunda linha não entra\nnem a terceira"),
+            "primeira-linha-do-post"
+        );
+    }
+
+    // #80: letra acentuada vira o correlato ASCII, nunca separador
+    // no meio da palavra.
+    #[test]
+    fn slug_translitera_acentos_do_portugues() {
+        assert_eq!(
+            slugify("Post de teste para validação de webmention"),
+            "post-de-teste-para-validacao-de-webmention"
+        );
+        assert_eq!(slugify("Açaí no coração"), "acai-no-coracao");
+        assert_eq!(slugify("Pão, lição e ônibus"), "pao-licao-e-onibus");
+        assert_eq!(
+            slugify("Água, café, ímpar e único"),
+            "agua-cafe-impar-e-unico"
+        );
+        assert_eq!(
+            slugify("Âmago, êxito, avô e à vista"),
+            "amago-exito-avo-e-a-vista"
+        );
+    }
+
+    #[test]
+    fn slug_mantem_o_basico() {
+        assert_eq!(slugify("Tobias dormindo no sofá"), "tobias-dormindo-no-sofa");
+        assert_eq!(slugify(""), "post");
+        assert_eq!(slugify("..."), "post");
+    }
+}
