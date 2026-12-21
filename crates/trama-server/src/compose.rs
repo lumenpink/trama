@@ -388,6 +388,16 @@ mod tests {
     }
 
     #[test]
+    fn slug_casos_de_borda() {
+        // Maiúsculas acentuadas transliteram e baixam a caixa.
+        assert_eq!(slugify("AÇÃO e Reação"), "acao-e-reacao");
+        assert_eq!(slugify("áéí óú"), "aei-ou");
+        // Enter de Windows (\r\n) também corta: o \r vira separador
+        // e some na ponta.
+        assert_eq!(slugify("Um\r\nDois"), "um");
+    }
+
+    #[test]
     fn slug_mantem_o_basico() {
         assert_eq!(
             slugify("Tobias dormindo no sofá"),
