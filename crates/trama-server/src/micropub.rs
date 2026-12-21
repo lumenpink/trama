@@ -1049,8 +1049,7 @@ fn declared_syndications(state: &AppState, entry_id: &str) -> Vec<String> {
         .unwrap_or_default()
         .iter()
         .filter(|record| {
-            record.protocol == Protocol::IndieWeb
-                && record.status == SyndicationStatus::Published
+            record.protocol == Protocol::IndieWeb && record.status == SyndicationStatus::Published
         })
         .filter_map(syndication_url)
         .collect()

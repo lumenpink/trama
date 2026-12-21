@@ -771,7 +771,10 @@ fn remove_syndication_apaga_so_a_copia_nomeada() {
         .unwrap());
     let restantes = store.syndications_of("e1").unwrap();
     assert_eq!(restantes.len(), 1);
-    assert_eq!(restantes[0].external_id, "https://www.threads.com/@lumen/post/2");
+    assert_eq!(
+        restantes[0].external_id,
+        "https://www.threads.com/@lumen/post/2"
+    );
 }
 
 #[test]

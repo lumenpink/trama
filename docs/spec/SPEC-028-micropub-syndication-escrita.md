@@ -74,7 +74,9 @@ ligada.
 - `q=source` passa a emitir `syndication` com a lista derivada
   da entrada (todas as cópias publicadas, de qualquer
   protocolo), quando não vazia — o round-trip completo da
-  propriedade.
+  propriedade. A ordem da lista derivada é a da leitura dos
+  registros: por protocolo, e dentro do protocolo pela ordem de
+  gravação.
 - A renderização não muda: ela já lê os registros.
 
 ### Schema

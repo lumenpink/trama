@@ -197,11 +197,7 @@ async fn q_source(addr: std::net::SocketAddr, token: &str, url: &str) -> HttpRes
 }
 
 /// A lista `syndication` que o `q=source` devolve para a URL.
-async fn syndication_no_source(
-    addr: std::net::SocketAddr,
-    token: &str,
-    url: &str,
-) -> Vec<String> {
+async fn syndication_no_source(addr: std::net::SocketAddr, token: &str, url: &str) -> Vec<String> {
     let source = q_source(addr, token, url).await;
     assert_eq!(source.status, 200, "{}", source.body);
     let json = source.json();
@@ -256,11 +252,7 @@ async fn create_json_com_syndication_persiste_no_source_e_na_pagina() {
     // O `q=source` devolve a propriedade, na ordem declarada.
     assert_eq!(
         syndication_no_source(addr, &token, &url).await,
-        vec![
-            INSTA.to_string(),
-            THREADS.to_string(),
-            FACE.to_string()
-        ],
+        vec![INSTA.to_string(), THREADS.to_string(), FACE.to_string()],
     );
 
     // E a página da entrada renderiza os três `u-syndication`.
@@ -268,7 +260,9 @@ async fn create_json_com_syndication_persiste_no_source_e_na_pagina() {
     assert_eq!(page.status, 200, "{}", page.body);
     for alvo in [INSTA, THREADS, FACE] {
         assert!(
-            page.body.contains(&format!("u-syndication\" rel=\"syndication\" href=\"{alvo}\"")),
+            page.body.contains(&format!(
+                "u-syndication\" rel=\"syndication\" href=\"{alvo}\""
+            )),
             "página sem u-syndication para {alvo}: {}",
             page.body
         );
@@ -518,11 +512,9 @@ async fn update_add_sobre_copia_declarada_falha_a_promove() {
         )
         .unwrap();
     // Falha não é fato público: fora da lista derivada.
-    assert!(
-        !syndication_no_source(addr, &token, &url)
-            .await
-            .contains(&FALHA.to_string())
-    );
+    assert!(!syndication_no_source(addr, &token, &url)
+        .await
+        .contains(&FALHA.to_string()));
 
     let updated = post_json(
         addr,
@@ -565,10 +557,6 @@ async fn update_com_url_de_syndication_invalida_e_erro_nomeado() {
     // O conjunto declarado segue intacto.
     assert_eq!(
         syndication_no_source(addr, &token, &url).await,
-        vec![
-            INSTA.to_string(),
-            THREADS.to_string(),
-            FACE.to_string()
-        ],
+        vec![INSTA.to_string(), THREADS.to_string(), FACE.to_string()],
     );
 }
