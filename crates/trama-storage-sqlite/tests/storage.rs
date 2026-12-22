@@ -791,3 +791,88 @@ fn leitura_incluindo_apagadas_enxerga_tombstone() {
     assert_eq!(lida.id, "e1");
     assert_eq!(deleted_at.as_deref(), Some("2026-12-13T13:00:00Z"));
 }
+
+#[test]
+fn soft_delete_libera_copias_declaradas_e_mantem_pipeline() {
+    // #92 (SPEC-033): apagar (soft) uma entrada libera as cópias
+    // que ela declarava (`indie_web`) — é o que permite ao repost
+    // declarar as mesmas URLs. O registro de pipeline
+    // (ActivityPub) é contabilidade de entrega e fica, como fica
+    // a linha da entrada.
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    let declarada = SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: "https://www.instagram.com/p/DhEdk2Oj9uK/".to_string(),
+        external_cid: None,
+        public_url: Some("https://www.instagram.com/p/DhEdk2Oj9uK/".to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-22T12:01:00Z".to_string(),
+    };
+    store.record_syndication("e1", &declarada).unwrap();
+    store.record_syndication("e1", &registro("e1")).unwrap();
+
+    assert!(store.delete_entry("e1", "2026-12-22T13:00:00Z").unwrap());
+
+    // Só o registro de pipeline resta; a cópia declarada saiu.
+    assert_eq!(store.syndications_of("e1").unwrap(), vec![registro("e1")]);
+
+    // E a URL liberada pode ser declarada pela entrada do repost.
+    store.save_entry(&entrada("e2", "repost")).unwrap();
+    store.record_syndication("e2", &declarada).unwrap();
+    assert_eq!(
+        store
+            .resolve_syndication(Protocol::IndieWeb, "https://www.instagram.com/p/DhEdk2Oj9uK/")
+            .unwrap()
+            .as_deref(),
+        Some("e2")
+    );
+}
+
+#[test]
+fn save_entry_with_syndications_e_atomica_no_conflito() {
+    // #92 (SPEC-033): a porta combinada grava entrada + cópias
+    // declaradas numa transação só — conflito no meio do loop
+    // desfaz tudo, sem entrada pela metade nem registro órfão.
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    let declarada = |url: &str| SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: url.to_string(),
+        external_cid: None,
+        public_url: Some(url.to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-22T12:01:00Z".to_string(),
+    };
+    store
+        .record_syndication("e1", &declarada("https://www.instagram.com/p/DhEdk2Oj9uK/"))
+        .unwrap();
+
+    // e2 declara [Threads, Instagram]: o Threads gravaria, o
+    // Instagram é de e1, viva — a transação inteira desfaz.
+    let copias = vec![
+        declarada("https://www.threads.com/@lumenpink/post/DhEdrRTj2tB"),
+        declarada("https://www.instagram.com/p/DhEdk2Oj9uK/"),
+    ];
+    assert!(store
+        .save_entry_with_syndications(&entrada("e2", "repost"), &copias)
+        .is_err());
+    assert!(store.entry_by_id("e2").unwrap().is_none());
+    assert!(store
+        .resolve_syndication(Protocol::IndieWeb, "https://www.threads.com/@lumenpink/post/DhEdrRTj2tB")
+        .unwrap()
+        .is_none());
+
+    // O caminho feliz grava os dois lados de uma vez.
+    store
+        .save_entry_with_syndications(
+            &entrada("e2", "repost"),
+            &[declarada("https://www.threads.com/@lumenpink/post/DhEdrRTj2tB")],
+        )
+        .unwrap();
+    assert_eq!(store.syndications_of("e2").unwrap().len(), 1);
+    assert_eq!(
+        store.entry_by_id("e2").unwrap().unwrap().syndicated,
+        vec!["https://www.threads.com/@lumenpink/post/DhEdrRTj2tB".to_string()]
+    );
+}
