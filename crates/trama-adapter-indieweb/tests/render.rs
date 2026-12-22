@@ -206,3 +206,47 @@ fn feeds_so_com_publicas_e_parseaveis() {
     assert_eq!(parsed["items"].as_array().unwrap().len(), 1);
     assert_eq!(parsed["items"][0]["id"], "https://lumen.pink/notes/ola");
 }
+
+#[test]
+fn paginas_carregam_a_folha_padrao_embutida_sem_recurso_externo() {
+    // SPEC-029 (#86): toda página do shell carrega a folha padrão
+    // num bloco <style>, com as regras-chave, e nenhum recurso
+    // externo de CSS.
+    let home = render_home(
+        &profile(),
+        &[(entry(EntryType::Note, "ola"), vec![])],
+        &JoajuRenderer,
+    );
+    let pagina = render_entry_page(
+        &profile(),
+        &entry(EntryType::Note, "ola"),
+        &[],
+        &[],
+        &JoajuRenderer,
+    )
+    .unwrap();
+    for (nome, html) in [("home", &home), ("entrada", &pagina)] {
+        for trecho in [
+            "<style>",
+            "</style>",
+            "max-width: 42rem",
+            "prefers-color-scheme: dark",
+            "max-width: 100%",
+            "line-height",
+            ".syndication",
+        ] {
+            assert!(html.contains(trecho), "{nome}: faltou {trecho}: {html}");
+        }
+        for proibido in [
+            "rel=\"stylesheet\"",
+            "@import",
+            "http://fonts",
+            "https://fonts",
+        ] {
+            assert!(
+                !html.contains(proibido),
+                "{nome}: recurso externo proibido {proibido}: {html}"
+            );
+        }
+    }
+}
