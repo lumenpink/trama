@@ -19,6 +19,7 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   `reaction_versions` (migração 11); remoção sinalizada é
   soft delete e reenvio restaura. Contrato em
   `docs/dev/backfeed.md`.
+- Backfeed fase 1 (#77) concluído e mergeado em 2026-12-22.
 - Micropub `q=source` sem URL lista as publicações (#87,
   SPEC-031): `GET /micropub?q=source` sem o parâmetro `url`
   devolve `{"items": [...]}` com as entradas vivas do tenant,
