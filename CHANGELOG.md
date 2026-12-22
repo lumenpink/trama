@@ -363,6 +363,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   verdade: entrada e registros gravam numa transação só, pela
   porta combinada `save_entry_with_syndications` — falha no
   meio não deixa mais a entrada no ar pela metade.
+- Correção do repost sindicado e do create atômico (#92)
+  concluída e mergeada em 2026-12-22.
 
 ## [0.1.0] — 2026-12-13
 
