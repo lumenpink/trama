@@ -67,8 +67,16 @@ fechada, não login aberto.
 - **Foto**: anexo por URL + texto alternativo obrigatório (o validador já
   exige). Upload de arquivo, resize e EXIF são o pipeline de mídia do
   ticket #12 — não se inventa pipeline aqui.
-- **Slug**: derivado de título/corpo, kebab ASCII, com sufixo numérico em
-  colisão; estável na edição (a URL canônica não muda ao editar).
+- **Slug**: derivado de título/corpo, mas só da **primeira frase/linha**
+  — a derivação corta no primeiro `.` ou no primeiro enter, o resto do
+  texto não entra no endereço. A transliteração é por decomposição
+  Unicode (NFD) com as marcas combinantes removidas, então letra
+  acentuada vira seu correlato ASCII (á→a, ç→c, ã→a, é→e, õ→o) em vez
+  de virar separador e mutilar a palavra; o restante não-alfanumérico
+  vira `-`, com separadores repetidos colapsados e pontas aparadas.
+  Kebab ASCII, com sufixo numérico em colisão; estável na edição (a
+  URL canônica não muda ao editar) e endereço já publicado nunca muda
+  — a regra vale pra derivação nova (#80).
 - **Publicar** (não rascunho): grava, enfileira webmention de saída
   (`enqueue_outbound`, #7) e, quando a entrada federa, a entrega
   ActivityPub (`entry_activity` + `enqueue_entry_delivery`, #8/#9).

@@ -371,11 +371,13 @@ async fn publicar_note_enfileira_webmention_e_activitypub() {
         "{queue:?}"
     );
 
-    // A página pública serve a nota recém-publicada.
+    // A página pública serve a nota recém-publicada. Desde o #80 o
+    // slug corta no primeiro ponto — aqui, o do domínio dentro do
+    // link em Markdown — e para em "primeiro-post-com-link-https-exemplo".
     let public = request(
         addr,
         "GET",
-        "/notes/primeiro-post-com-link-https-exemplo-org-post",
+        "/notes/primeiro-post-com-link-https-exemplo",
         None,
         None,
     )
