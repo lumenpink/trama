@@ -457,7 +457,7 @@ async fn q_sem_suporte_e_erro_nomeado() {
     let result = request(
         addr,
         "GET",
-        "/micropub?q=source",
+        "/micropub?q=consulta-inventada",
         Some(&bearer(&token)),
         None,
         "",

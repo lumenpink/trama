@@ -8,6 +8,18 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Micropub `q=source` sem URL lista as publicações (#87,
+  SPEC-031): `GET /micropub?q=source` sem o parâmetro `url`
+  devolve `{"items": [...]}` com as entradas vivas do tenant,
+  mais recentes primeiro, cada uma no formato do `q=source`
+  unitário mais a propriedade `url` — é como clientes
+  Micropub descobrem os posts antigos pra editar (editar já
+  existia desde o #42). Aceita `limit` (padrão 20, teto 100)
+  e `offset`; apagadas ficam fora e o escopo exigido segue
+  `post:write`. Antes, a consulta sem URL devolvia erro
+  `invalid_request`.
+- Micropub `q=source` sem URL (#87) concluído e mergeado em
+  2026-12-22.
 - Folha de estilo padrão mínima nas páginas IndieWeb (#86,
   SPEC-029): toda página emitida pelo shell do adapter (home e
   página de entrada, em todos os tenants) carrega um bloco
