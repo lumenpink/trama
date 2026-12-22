@@ -1022,8 +1022,19 @@ fn reaction_item(
         .unwrap_or_else(|| esc(&reaction.entry_id));
     let tomb = if record.is_tombstoned() {
         " · <strong>excluída (tombstone)</strong>"
+    } else if record.is_held() {
+        " · <strong>retida, aguardando aprovação</strong>"
     } else {
         ""
+    };
+    let approve = if record.is_held() && !record.is_tombstoned() {
+        format!(
+            "<form method=\"post\" action=\"/admin/reactions/{}/approve\">{}\n             <button type=\"submit\">Aprovar reação (libera a retenção)</button></form>",
+            esc(&reaction.id),
+            csrf_input(admin, token),
+        )
+    } else {
+        String::new()
     };
     let content = reaction.content_html.clone().unwrap_or_default();
     let actions = if record.is_tombstoned() {
@@ -1051,7 +1062,7 @@ fn reaction_item(
     };
     format!(
         "<article><p><strong>{}</strong> · {} · {} · {}{}</p>\
-         <p>Em: {}</p><div>{}</div>{}</article><hr>",
+         <p>Em: {}</p><div>{}</div>{}{}</article><hr>",
         esc(&actor),
         esc(reaction.reaction_type.as_str()),
         esc(reaction.protocol.as_str()),
@@ -1059,6 +1070,7 @@ fn reaction_item(
         tomb,
         entry_label,
         content,
+        approve,
         actions,
     )
 }
@@ -1166,6 +1178,7 @@ pub async fn inbox_entry(
             } else {
                 None
             },
+            held: item.held,
         };
         items.push_str(&reaction_item(&state, &admin, &token, &record));
     }
@@ -1351,6 +1364,54 @@ pub async fn reaction_delete(
             } else {
                 Some(reason)
             },
+            &now,
+        );
+    }
+    Redirect::to(&format!("/admin/inbox/{}", record.reaction.entry_id)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReactionApproveForm {
+    csrf: String,
+}
+
+/// Aprovar uma reação retida (SPEC-032): comentário de backfeed
+/// nasce retido e só renderiza depois deste ato da operadora.
+/// Libera a retenção e registra no diário de moderação, no
+/// molde da remoção.
+pub async fn reaction_approve(
+    Extension(state): Extension<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(reaction_id): Path<String>,
+    Form(form): Form<ReactionApproveForm>,
+) -> Response {
+    let (admin, token) = match require_auth(&state, &headers) {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    if let Err(response) = check_csrf(&admin, &token, &form.csrf) {
+        return response;
+    }
+    let record = state
+        .store
+        .reaction_record_by_id(&reaction_id)
+        .ok()
+        .flatten();
+    let Some(record) = record else {
+        return crate::not_found().await;
+    };
+    let now = now();
+    if record.is_held()
+        && state
+            .store
+            .set_reaction_held(&reaction_id, false)
+            .unwrap_or(false)
+    {
+        let _ = state.store.record_moderation_action(
+            "approve_reaction",
+            "reaction",
+            &record.reaction.external_id,
+            None,
             &now,
         );
     }

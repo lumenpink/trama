@@ -44,7 +44,67 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_8,
     MIGRATION_9,
     MIGRATION_10,
+    MIGRATION_11,
 ];
+
+/// Backfeed (ticket #77, SPEC-032): as reações de silo moram na
+/// mesma tabela, com o protocolo `backfeed:<silo>` — o CHECK
+/// ganha a alternativa por padrão (`LIKE 'backfeed:%'`), já que
+/// o silo é aberto. A tabela é recriada como nas migrações 3/10
+/// também pela coluna nova: `held` marca a reação retida na
+/// moderação (comentário de backfeed nasce retido até a
+/// operadora aprovar; o resto nasce liberado, default 0 pras
+/// linhas existentes). E nasce `reaction_versions`, o histórico
+/// de conteúdos anteriores das reações editadas na origem (D2).
+const MIGRATION_11: &str = r#"
+CREATE TABLE reactions_new (
+    id TEXT PRIMARY KEY,
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    protocol TEXT NOT NULL
+        CHECK (protocol IN (__PROTOCOLS__) OR protocol LIKE 'backfeed:%'),
+    external_id TEXT NOT NULL,
+    reaction_type TEXT NOT NULL
+        CHECK (reaction_type IN ('like','reply','repost','quote','bookmark','mention','rsvp')),
+    actor_native_id TEXT,
+    actor_name TEXT,
+    actor_handle TEXT,
+    actor_profile_url TEXT,
+    actor_avatar_url TEXT,
+    content_html TEXT,
+    parent_reaction_id TEXT REFERENCES reactions_new(id),
+    created_at TEXT NOT NULL,
+    ingested_at TEXT NOT NULL,
+    raw_payload TEXT,
+    deleted_at TEXT,
+    held INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (protocol, external_id)
+);
+INSERT INTO reactions_new (
+    id, entry_id, protocol, external_id, reaction_type,
+    actor_native_id, actor_name, actor_handle, actor_profile_url,
+    actor_avatar_url, content_html, parent_reaction_id,
+    created_at, ingested_at, raw_payload, deleted_at, held
+)
+SELECT
+    id, entry_id, protocol, external_id, reaction_type,
+    actor_native_id, actor_name, actor_handle, actor_profile_url,
+    actor_avatar_url, content_html, parent_reaction_id,
+    created_at, ingested_at, raw_payload, deleted_at, 0
+FROM reactions ORDER BY rowid;
+DROP TABLE reactions;
+ALTER TABLE reactions_new RENAME TO reactions;
+CREATE INDEX idx_reactions_entry ON reactions(entry_id, created_at, id)
+    WHERE deleted_at IS NULL;
+
+CREATE TABLE reaction_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reaction_id TEXT NOT NULL REFERENCES reactions(id) ON DELETE CASCADE,
+    content_html TEXT,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX idx_reaction_versions_reaction
+    ON reaction_versions(reaction_id, id);
+"#;
 
 /// Escrita da `syndication` pelo Micropub (ticket #76, SPEC-028):
 /// uma entrada pode ter **várias** cópias sob o mesmo protocolo —

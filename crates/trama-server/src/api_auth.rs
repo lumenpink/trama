@@ -35,6 +35,8 @@ pub const SCOPE_POST_WRITE: &str = "post:write";
 pub const SCOPE_MEDIA_UPLOAD: &str = "media:upload";
 /// Escopo de ler as reações recebidas (ADR-005).
 pub const SCOPE_REACTIONS_READ: &str = "reactions:read";
+/// Escopo de empurrar reações de silo pelo backfeed (SPEC-032).
+pub const SCOPE_REACTIONS_WRITE: &str = "reactions:write";
 
 /// Extrai o token de um `Authorization: Bearer <token>`: esquema sem
 /// caixa, token aparado e não vazio. Qualquer outro formato é
