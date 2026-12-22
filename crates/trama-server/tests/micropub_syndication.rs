@@ -15,9 +15,12 @@ const NOW: &str = "2026-12-20T12:00:00Z";
 const BASE: &str = "https://lumen.pink";
 const CLIENT: &str = "https://cliente.exemplo/";
 
+// As URLs reais das cópias do post do Nemo — o caso vivo do
+// #73/#92 (as mesmas dos testes de renderização do #85).
 const INSTA: &str = "https://www.instagram.com/p/DhEdk2Oj9uK/";
 const THREADS: &str = "https://www.threads.com/@lumenpink/post/DhEdrRTj2tB";
-const FACE: &str = "https://facebook.com/100083960546362/posts/pfbid02HHntSKDbkCBQ/";
+const FACE: &str =
+    "https://facebook.com/100083960546362/posts/pfbid02HHntSKDbkCBQ3wG6BfMVhHECAjBet1PvbKvTNgFQKtX4H5o2aBZApoZBWgEA6US9l/";
 
 fn profile() -> ActorProfile {
     ActorProfile {
@@ -559,4 +562,179 @@ async fn update_com_url_de_syndication_invalida_e_erro_nomeado() {
         syndication_no_source(addr, &token, &url).await,
         vec![INSTA.to_string(), THREADS.to_string(), FACE.to_string()],
     );
+}
+
+// ---- Repost após soft delete e create atômico (#92, SPEC-033) -----------------
+
+/// Apaga a entrada pelo Micropub, como no fluxo vivo do repost.
+async fn apaga_pelo_micropub(addr: std::net::SocketAddr, token: &str, url: &str) {
+    let deleted = post_json(
+        addr,
+        Some(&bearer(token)),
+        &serde_json::json!({ "action": "delete", "url": url }),
+    )
+    .await;
+    assert_eq!(deleted.status, 204, "{}", deleted.body);
+}
+
+#[tokio::test]
+async fn repost_apos_apagar_redeclara_as_mesmas_copias() {
+    // A prova viva do #92 como roteiro: a entrada A (a versão
+    // antiga do post, endereço mutilado) nasce com as três
+    // cópias, é apagada (soft) e o repost B — o post com o
+    // endereço corrigido — declara as mesmas URLs. Antes do
+    // conserto, o create de B devolvia 500: a UNIQUE
+    // (protocol, external_id) seguia ocupada pelas linhas da
+    // entrada apagada. (Repost de slug idêntico ao do tombstone
+    // é outra parede — a UNIQUE de slug/canônica da própria
+    // `entries` — e fica fora desta fatia: é o que permite ao
+    // undelete restaurar a entrada no endereço original.)
+    let store = store();
+    let token = indieauth_token(&store, &["post:write"]);
+    let addr = serve(store).await;
+
+    let created_a = post_json(
+        addr,
+        Some(&bearer(&token)),
+        &serde_json::json!({
+            "type": ["h-entry"],
+            "properties": {
+                "content": ["versao antiga do post do Nemo, endereco mutilado"],
+                "photo": [{
+                    "value": "https://lumen.pink/media/nemo.png",
+                    "alt": "Arte em meia-tinta com o Nemo, gato preto"
+                }],
+                "syndication": [INSTA, THREADS, FACE],
+            }
+        }),
+    )
+    .await;
+    assert_eq!(created_a.status, 201, "{}", created_a.body);
+    let url_a = created_a.header("location").unwrap().to_string();
+    apaga_pelo_micropub(addr, &token, &url_a).await;
+
+    let url_b = cria_nota_do_nemo(addr, &token).await;
+    assert_eq!(
+        syndication_no_source(addr, &token, &url_b).await,
+        vec![INSTA.to_string(), THREADS.to_string(), FACE.to_string()],
+    );
+}
+
+#[tokio::test]
+async fn update_add_syndication_em_repost_que_nasceu_sem_copias() {
+    // A outra metade da prova viva: o repost nasce sem declarar
+    // (o create com cópias falhou) e o `add.syndication` completa
+    // — antes do conserto, 500 "falha ao sincronizar as cópias
+    // declaradas", porque as linhas eram da entrada apagada.
+    let store = store();
+    let token = indieauth_token(&store, &["post:write"]);
+    let addr = serve(store).await;
+
+    let url_a = cria_nota_do_nemo(addr, &token).await;
+    apaga_pelo_micropub(addr, &token, &url_a).await;
+
+    let created_b = post_json(
+        addr,
+        Some(&bearer(&token)),
+        &serde_json::json!({
+            "type": ["h-entry"],
+            "properties": {
+                "content": ["repost do Nemo, ainda sem declarar as copias"],
+            }
+        }),
+    )
+    .await;
+    assert_eq!(created_b.status, 201, "{}", created_b.body);
+    let url_b = created_b.header("location").unwrap().to_string();
+
+    let updated = post_json(
+        addr,
+        Some(&bearer(&token)),
+        &serde_json::json!({
+            "action": "update",
+            "url": url_b,
+            "add": { "syndication": [INSTA, THREADS, FACE] }
+        }),
+    )
+    .await;
+    assert_eq!(updated.status, 204, "{}", updated.body);
+    let mut atual = syndication_no_source(addr, &token, &url_b).await;
+    atual.sort();
+    let mut esperado = vec![INSTA.to_string(), THREADS.to_string(), FACE.to_string()];
+    esperado.sort();
+    assert_eq!(atual, esperado);
+}
+
+#[tokio::test]
+async fn create_com_copia_de_entrada_viva_falha_sem_gravar_nada() {
+    // Atomicidade do create (SPEC-033): a entrada viva A detém o
+    // Instagram; B declara [Threads, Instagram] — o Threads
+    // gravaria e o Instagram conflita no meio do loop. O create
+    // falha nomeado e NADA persiste: nem a entrada, nem o
+    // registro do Threads. Antes do conserto, B nascia pela
+    // metade, já com o Threads gravado.
+    let store = store();
+    let token = indieauth_token(&store, &["post:write"]);
+    let consulta = store.clone();
+    let addr = serve(store).await;
+
+    let created_a = post_json(
+        addr,
+        Some(&bearer(&token)),
+        &serde_json::json!({
+            "type": ["h-entry"],
+            "properties": {
+                "content": ["nota original, dona da copia do Instagram"],
+                "syndication": [INSTA],
+            }
+        }),
+    )
+    .await;
+    assert_eq!(created_a.status, 201, "{}", created_a.body);
+
+    let created_b = post_json(
+        addr,
+        Some(&bearer(&token)),
+        &serde_json::json!({
+            "type": ["h-entry"],
+            "properties": {
+                "content": ["nota que nao devia nascer pela metade"],
+                "syndication": [THREADS, INSTA],
+            }
+        }),
+    )
+    .await;
+    assert_eq!(created_b.status, 500, "{}", created_b.body);
+    assert_eq!(
+        created_b.json()["error"],
+        "server_error",
+        "{}",
+        created_b.body
+    );
+
+    // A entrada não persiste: nem na home, nem na lista de gestão.
+    let home = get(addr, "/").await;
+    assert!(
+        !home.body.contains("nota que nao devia nascer pela metade"),
+        "{}",
+        home.body
+    );
+    let list = request(
+        addr,
+        "GET",
+        "/micropub?q=source",
+        Some(&bearer(&token)),
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert_eq!(list.json()["items"].as_array().unwrap().len(), 1);
+
+    // E o registro do Threads — gravado antes do conflito, no
+    // desenho antigo — não ficou órfão apontando para B.
+    assert!(consulta
+        .resolve_syndication(Protocol::IndieWeb, THREADS)
+        .unwrap()
+        .is_none());
 }

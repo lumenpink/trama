@@ -45,6 +45,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_9,
     MIGRATION_10,
     MIGRATION_11,
+    MIGRATION_12,
 ];
 
 /// Backfeed (ticket #77, SPEC-032): as reações de silo moram na
@@ -104,6 +105,21 @@ CREATE TABLE reaction_versions (
 );
 CREATE INDEX idx_reaction_versions_reaction
     ON reaction_versions(reaction_id, id);
+"#;
+
+/// Liberação das cópias declaradas de tombstones legados (ticket
+/// #92, SPEC-033): antes do conserto, o soft delete não removia
+/// as linhas `indie_web` da entrada apagada, e a UNIQUE
+/// `(protocol, external_id)` as mantinha bloqueando qualquer
+/// repost — foi o que travou a prova viva do Nemo. O
+/// `delete_entry` passou a liberar na transição; esta migração
+/// estabelece o mesmo invariante nos dados que já existiam:
+/// tombstone não detém cópia declarada. Registros de pipeline
+/// (outros protocolos) e entradas vivas não são tocados.
+const MIGRATION_12: &str = r#"
+DELETE FROM syndications
+WHERE protocol = 'indie_web'
+  AND entry_id IN (SELECT id FROM entries WHERE deleted_at IS NOT NULL);
 "#;
 
 /// Escrita da `syndication` pelo Micropub (ticket #76, SPEC-028):

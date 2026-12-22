@@ -413,14 +413,35 @@ impl SqliteStore {
 
     // ---- Entradas -------------------------------------------------------
 
-    /// Grava ou atualiza a entrada e faz upsert das sindicações listadas
-    /// nela. Sindicação não listada não é apagada: remoção é ato explícito
-    /// via [`SqliteStore::record_syndication`] com status `deleted`.
+    /// Grava ou atualiza a entrada — só a entrada: o payload vai
+    /// sem `syndicated` e nenhum registro nasce daqui. Registro de
+    /// sindicação é ato da porta [`SqliteStore::record_syndication`]
+    /// ou da porta combinada
+    /// [`SqliteStore::save_entry_with_syndications`] (SPEC-026, D2).
     /// Slug ou URL canônica de outra entrada é [`CoreError::Conflict`].
     pub fn save_entry(&self, entry: &UniversalEntry) -> Result<()> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(map_err)?;
         save_entry_tx(&tx, entry)?;
+        tx.commit().map_err(map_err)
+    }
+
+    /// A criação atômica de entrada com cópias declaradas (#92,
+    /// SPEC-033): grava a entrada e um registro por cópia numa
+    /// transação só — ou tudo, ou nada. É a porta do create que
+    /// declara `syndication` (Micropub): a falha de um registro no
+    /// meio do loop não deixa a entrada no ar pela metade.
+    pub fn save_entry_with_syndications(
+        &self,
+        entry: &UniversalEntry,
+        records: &[SyndicationRecord],
+    ) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(map_err)?;
+        save_entry_tx(&tx, entry)?;
+        for record in records {
+            upsert_syndication(&tx, &entry.id, record)?;
+        }
         tx.commit().map_err(map_err)
     }
 
@@ -576,16 +597,33 @@ impl SqliteStore {
         Ok(count.max(0) as u64)
     }
 
-    /// Soft delete: a entrada some das leituras, o registro fica para
-    /// sindicações e reações não órfãs e para auditoria.
+    /// Soft delete: a entrada some das leituras, o registro fica
+    /// para reações não órfãs e para auditoria. As cópias que a
+    /// entrada declarava (`indie_web`, SPEC-028) são removidas na
+    /// mesma transação: apagar libera os endereços declarados
+    /// para um repost declará-los de novo — a UNIQUE
+    /// `(protocol, external_id)` é global e a linha órfã a
+    /// bloquearia para sempre (#92, SPEC-033). Registros de
+    /// pipeline (outros protocolos) são contabilidade de entrega
+    /// e ficam. Undelete não restaura as cópias: elas se
+    /// redeclaram via update, como qualquer declaração nova.
     pub fn delete_entry(&self, id: &str, deleted_at: &str) -> Result<bool> {
-        let conn = self.lock()?;
-        let changed = conn
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(map_err)?;
+        let changed = tx
             .execute(
                 "UPDATE entries SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
                 params![id, deleted_at],
             )
             .map_err(map_err)?;
+        if changed > 0 {
+            tx.execute(
+                "DELETE FROM syndications WHERE entry_id = ?1 AND protocol = ?2",
+                params![id, Protocol::IndieWeb.as_str()],
+            )
+            .map_err(map_err)?;
+        }
+        tx.commit().map_err(map_err)?;
         Ok(changed > 0)
     }
 

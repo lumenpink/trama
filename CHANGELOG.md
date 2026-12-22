@@ -349,6 +349,23 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 - Correção do consentimento IndieAuth aprovada e mergeada em
   2026-12-20 (PR #75).
 
+### Corrigido
+
+- Repost de post sindicado e create Micropub atômico (#92,
+  SPEC-033): gravar `syndication` numa entrada cujas URLs já
+  tinham sido declaradas por uma entrada apagada devolvia 500 —
+  o soft delete não liberava as cópias declaradas e a UNIQUE
+  `(protocol, external_id)` seguia ocupada pelo tombstone. O
+  `delete_entry` agora remove as linhas `indie_web` da entrada
+  na mesma transação do carimbo (registros de pipeline ficam),
+  e a **migração 12** libera as cópias dos tombstones que já
+  existiam. E o create com `syndication` virou atômico de
+  verdade: entrada e registros gravam numa transação só, pela
+  porta combinada `save_entry_with_syndications` — falha no
+  meio não deixa mais a entrada no ar pela metade.
+- Correção do repost sindicado e do create atômico (#92)
+  concluída e mergeada em 2026-12-22.
+
 ## [0.1.0] — 2026-12-13
 
 Primeira fatia completa (meta #2): IndieWeb + ActivityPub publicando de

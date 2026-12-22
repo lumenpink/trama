@@ -505,13 +505,13 @@ fn banco_em_arquivo_persiste_e_migra_uma_vez() {
 
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 11);
+        assert_eq!(store.schema_version().unwrap(), 12);
         store.save_entry(&entrada("e1", "nota")).unwrap();
     }
     {
         // Reabrir não reaplica migração nem perde dado.
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 11);
+        assert_eq!(store.schema_version().unwrap(), 12);
         assert!(store.entry_by_id("e1").unwrap().is_some());
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -790,4 +790,192 @@ fn leitura_incluindo_apagadas_enxerga_tombstone() {
         .unwrap();
     assert_eq!(lida.id, "e1");
     assert_eq!(deleted_at.as_deref(), Some("2026-12-13T13:00:00Z"));
+}
+
+#[test]
+fn soft_delete_libera_copias_declaradas_e_mantem_pipeline() {
+    // #92 (SPEC-033): apagar (soft) uma entrada libera as cópias
+    // que ela declarava (`indie_web`) — é o que permite ao repost
+    // declarar as mesmas URLs. O registro de pipeline
+    // (ActivityPub) é contabilidade de entrega e fica, como fica
+    // a linha da entrada.
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    let declarada = SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: "https://www.instagram.com/p/DhEdk2Oj9uK/".to_string(),
+        external_cid: None,
+        public_url: Some("https://www.instagram.com/p/DhEdk2Oj9uK/".to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-22T12:01:00Z".to_string(),
+    };
+    store.record_syndication("e1", &declarada).unwrap();
+    store.record_syndication("e1", &registro("e1")).unwrap();
+
+    assert!(store.delete_entry("e1", "2026-12-22T13:00:00Z").unwrap());
+
+    // Só o registro de pipeline resta; a cópia declarada saiu.
+    assert_eq!(store.syndications_of("e1").unwrap(), vec![registro("e1")]);
+
+    // E a URL liberada pode ser declarada pela entrada do repost.
+    store.save_entry(&entrada("e2", "repost")).unwrap();
+    store.record_syndication("e2", &declarada).unwrap();
+    assert_eq!(
+        store
+            .resolve_syndication(
+                Protocol::IndieWeb,
+                "https://www.instagram.com/p/DhEdk2Oj9uK/"
+            )
+            .unwrap()
+            .as_deref(),
+        Some("e2")
+    );
+}
+
+#[test]
+fn save_entry_with_syndications_e_atomica_no_conflito() {
+    // #92 (SPEC-033): a porta combinada grava entrada + cópias
+    // declaradas numa transação só — conflito no meio do loop
+    // desfaz tudo, sem entrada pela metade nem registro órfão.
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    let declarada = |url: &str| SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: url.to_string(),
+        external_cid: None,
+        public_url: Some(url.to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-22T12:01:00Z".to_string(),
+    };
+    store
+        .record_syndication("e1", &declarada("https://www.instagram.com/p/DhEdk2Oj9uK/"))
+        .unwrap();
+
+    // e2 declara [Threads, Instagram]: o Threads gravaria, o
+    // Instagram é de e1, viva — a transação inteira desfaz.
+    let copias = vec![
+        declarada("https://www.threads.com/@lumenpink/post/DhEdrRTj2tB"),
+        declarada("https://www.instagram.com/p/DhEdk2Oj9uK/"),
+    ];
+    assert!(store
+        .save_entry_with_syndications(&entrada("e2", "repost"), &copias)
+        .is_err());
+    assert!(store.entry_by_id("e2").unwrap().is_none());
+    assert!(store
+        .resolve_syndication(
+            Protocol::IndieWeb,
+            "https://www.threads.com/@lumenpink/post/DhEdrRTj2tB"
+        )
+        .unwrap()
+        .is_none());
+
+    // O caminho feliz grava os dois lados de uma vez.
+    store
+        .save_entry_with_syndications(
+            &entrada("e2", "repost"),
+            &[declarada(
+                "https://www.threads.com/@lumenpink/post/DhEdrRTj2tB",
+            )],
+        )
+        .unwrap();
+    assert_eq!(store.syndications_of("e2").unwrap().len(), 1);
+    assert_eq!(
+        store.entry_by_id("e2").unwrap().unwrap().syndicated,
+        vec!["https://www.threads.com/@lumenpink/post/DhEdrRTj2tB".to_string()]
+    );
+}
+
+#[test]
+fn delete_repetido_e_noop_sem_efeitos() {
+    // #92 (SPEC-033): quem libera as cópias é a transição
+    // vivo→apagado. Um segundo `delete_entry` na mesma entrada
+    // devolve `false` e não toca em nada — nem numa linha
+    // `indie_web` que tenha ido parar no tombstone depois da
+    // exclusão (registro tardio, corrida de pipeline). Limpar
+    // tombstone legado é papel da migração 12, não do no-op.
+    let store = SqliteStore::open_in_memory().unwrap();
+    store.save_entry(&entrada("e1", "primeira-nota")).unwrap();
+    let declarada = SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: "https://www.instagram.com/p/DhEdk2Oj9uK/".to_string(),
+        external_cid: None,
+        public_url: Some("https://www.instagram.com/p/DhEdk2Oj9uK/".to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-22T12:01:00Z".to_string(),
+    };
+    store.record_syndication("e1", &declarada).unwrap();
+    assert!(store.delete_entry("e1", "2026-12-22T13:00:00Z").unwrap());
+    assert!(store.syndications_of("e1").unwrap().is_empty());
+
+    store.record_syndication("e1", &declarada).unwrap();
+    assert!(!store.delete_entry("e1", "2026-12-22T13:05:00Z").unwrap());
+    assert_eq!(store.syndications_of("e1").unwrap(), vec![declarada]);
+}
+
+#[test]
+fn migracao_12_libera_copias_de_tombstones_legados() {
+    // #92 (SPEC-033): o banco de produção carrega tombstones do
+    // código antigo, que não liberava as cópias ao apagar — a
+    // entrada antiga do Nemo é um deles. A migração 12 estabelece
+    // o invariante nos dados existentes: ao reabrir um banco na
+    // versão 11 com esse estado, as linhas `indie_web` de
+    // entradas apagadas somem; as de pipeline e as de entradas
+    // vivas ficam.
+    let dir = std::env::temp_dir().join(format!("trama-storage-migracao12-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trama.db");
+    let _ = std::fs::remove_file(&path);
+
+    let declarada = |url: &str| SyndicationRecord {
+        protocol: Protocol::IndieWeb,
+        external_id: url.to_string(),
+        external_cid: None,
+        public_url: Some(url.to_string()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-22T12:01:00Z".to_string(),
+    };
+
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        store.save_entry(&entrada("e1", "nota-apagada")).unwrap();
+        store.save_entry(&entrada("e2", "nota-viva")).unwrap();
+        store
+            .record_syndication("e1", &declarada("https://www.instagram.com/p/DhEdk2Oj9uK/"))
+            .unwrap();
+        store.record_syndication("e1", &registro("e1")).unwrap();
+        store
+            .record_syndication(
+                "e2",
+                &declarada("https://www.threads.com/@lumenpink/post/DhEdrRTj2tB"),
+            )
+            .unwrap();
+    }
+    {
+        // O estado legado, montado à mão: `e1` apagada pelo
+        // caminho antigo (só o carimbo, sem liberar as cópias) e
+        // o banco de volta à versão 11.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE entries SET deleted_at = '2026-12-22T12:30:00Z' WHERE id = 'e1'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM schema_migrations WHERE version = 12", [])
+            .unwrap();
+        conn.pragma_update(None, "user_version", 11).unwrap();
+    }
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 12);
+        // Da apagada, só o registro de pipeline resta.
+        assert_eq!(store.syndications_of("e1").unwrap(), vec![registro("e1")]);
+        // A viva não foi tocada.
+        assert_eq!(store.syndications_of("e2").unwrap().len(), 1);
+        // E a URL do tombstone pode ser declarada por outra.
+        store.save_entry(&entrada("e3", "repost")).unwrap();
+        store
+            .record_syndication("e3", &declarada("https://www.instagram.com/p/DhEdk2Oj9uK/"))
+            .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
