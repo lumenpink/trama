@@ -82,6 +82,23 @@ o loop falhar) — ação compensatória não é transação: deixa
 janela visível, não desfaz os registros já gravados e espalha a
 atomicidade por quem chama, em vez de garanti-la na storage.
 
+## Decisão 3 — migração 12 pros tombstones legados
+
+A Decisão 1 libera na transição vivo→apagado. Mas o banco em
+produção já tem tombstones do código antigo — a entrada antiga
+do Nemo entre eles — detendo as cópias, e nenhuma transição
+nova vai acontecer neles: sem tratar os dados existentes, a
+prova viva do aceite (declarar os links na entrada nova)
+continuaria falhando depois do deploy. A **migração 12**
+estabelece o invariante nos dados que já existem: apaga as
+linhas `indie_web` de entradas com `deleted_at`, sem tocar em
+registros de pipeline nem em entradas vivas.
+
+E o delete repetido segue no-op sem efeitos (devolve `false`,
+não libera nada): limpar legado é papel da migração, não de um
+efeito colateral de uma operação que declara não ter feito
+nada.
+
 Fora da fatia, registrado: declarar cópia que uma entrada
 **viva** já detém segue falhando (a UNIQUE é global de
 propósito) — agora falha nomeada e sem gravar nada, nunca

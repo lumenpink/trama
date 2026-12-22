@@ -705,7 +705,12 @@ async fn create_com_copia_de_entrada_viva_falha_sem_gravar_nada() {
     )
     .await;
     assert_eq!(created_b.status, 500, "{}", created_b.body);
-    assert_eq!(created_b.json()["error"], "server_error", "{}", created_b.body);
+    assert_eq!(
+        created_b.json()["error"],
+        "server_error",
+        "{}",
+        created_b.body
+    );
 
     // A entrada não persiste: nem na home, nem na lista de gestão.
     let home = get(addr, "/").await;
