@@ -250,3 +250,94 @@ fn paginas_carregam_a_folha_padrao_embutida_sem_recurso_externo() {
         }
     }
 }
+
+fn sindicacao(protocol: Protocol, url: &str) -> SyndicationRecord {
+    SyndicationRecord {
+        protocol,
+        external_id: url.into(),
+        external_cid: None,
+        public_url: Some(url.into()),
+        status: SyndicationStatus::Published,
+        synced_at: "2026-12-21T20:00:00Z".into(),
+    }
+}
+
+#[test]
+fn sindicacao_indieweb_rotula_pelo_servico_do_host() {
+    // As 3 URLs reais da entrada do Nemo (prova viva do #85):
+    // declaradas via Micropub, todas nascem com protocolo indie_web.
+    let syndications = vec![
+        sindicacao(
+            Protocol::IndieWeb,
+            "https://www.instagram.com/p/DhEdk2Oj9uK/",
+        ),
+        sindicacao(
+            Protocol::IndieWeb,
+            "https://www.threads.com/@lumenpink/post/DhEdrRTj2tB",
+        ),
+        sindicacao(
+            Protocol::IndieWeb,
+            "https://facebook.com/100083960546362/posts/pfbid02HHntSKDbkCBQ3wG6BfMVhHECAjBet1PvbKvTNgFQKtX4H5o2aBZApoZBWgEA6US9l/",
+        ),
+    ];
+    let html = render_entry_page(
+        &profile(),
+        &entry(EntryType::Photo, "nemo"),
+        &syndications,
+        &[],
+        &JoajuRenderer,
+    )
+    .unwrap();
+    for nome in ["Instagram", "Threads", "Facebook"] {
+        assert!(
+            html.contains(&format!(">{nome}</a>")),
+            "faltou o rótulo {nome}: {html}"
+        );
+    }
+    assert!(
+        !html.contains(">IndieWeb</a>"),
+        "rótulo de protocolo vazou pra cópia declarada: {html}"
+    );
+}
+
+#[test]
+fn sindicacao_indieweb_host_desconhecido_rotula_pelo_host() {
+    let syndications = vec![sindicacao(
+        Protocol::IndieWeb,
+        "https://blog.exemplo.org/posts/42",
+    )];
+    let html = render_entry_page(
+        &profile(),
+        &entry(EntryType::Note, "nota"),
+        &syndications,
+        &[],
+        &JoajuRenderer,
+    )
+    .unwrap();
+    assert!(
+        html.contains(">blog.exemplo.org</a>"),
+        "host desconhecido devia rotular pelo próprio host: {html}"
+    );
+}
+
+#[test]
+fn sindicacao_de_outro_protocolo_mantem_rotulo_do_protocolo() {
+    // Mesmo num host conhecido, protocolo que não é indie_web
+    // segue rotulado pelo protocolo (SPEC-030).
+    let syndications = vec![sindicacao(
+        Protocol::ActivityPub,
+        "https://www.instagram.com/p/DhEdk2Oj9uK/",
+    )];
+    let html = render_entry_page(
+        &profile(),
+        &entry(EntryType::Note, "nota"),
+        &syndications,
+        &[],
+        &JoajuRenderer,
+    )
+    .unwrap();
+    assert!(
+        html.contains(">ActivityPub</a>"),
+        "protocolo não-IndieWeb devia manter o rótulo do protocolo: {html}"
+    );
+}
