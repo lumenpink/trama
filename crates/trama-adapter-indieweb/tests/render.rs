@@ -237,7 +237,12 @@ fn paginas_carregam_a_folha_padrao_embutida_sem_recurso_externo() {
         ] {
             assert!(html.contains(trecho), "{nome}: faltou {trecho}: {html}");
         }
-        for proibido in ["rel=\"stylesheet\"", "@import", "http://fonts", "https://fonts"] {
+        for proibido in [
+            "rel=\"stylesheet\"",
+            "@import",
+            "http://fonts",
+            "https://fonts",
+        ] {
             assert!(
                 !html.contains(proibido),
                 "{nome}: recurso externo proibido {proibido}: {html}"

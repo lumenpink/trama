@@ -8,6 +8,15 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Folha de estilo padrão mínima nas páginas IndieWeb (#86,
+  SPEC-029): toda página emitida pelo shell do adapter (home e
+  página de entrada, em todos os tenants) carrega um bloco
+  `<style>` embutido com a folha padrão — fonte do sistema,
+  largura máxima de leitura de 42rem centrada, `line-height`
+  confortável, imagens responsivas, sindicação discreta e
+  esquema escuro por `prefers-color-scheme`. Sem nenhum
+  recurso externo. Antes, as páginas saíam em HTML cru, sem
+  CSS algum.
 - Verificação de código IndieAuth no authorization endpoint
   (#60, SPEC-024): o `POST /auth/authorize` ganha o segundo
   formato — corpo com `code` e sem `decision` é a **verificação
