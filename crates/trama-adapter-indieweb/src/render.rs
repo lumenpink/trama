@@ -356,7 +356,7 @@ pub fn render_entry_fragment(
             out.push_str(&format!(
                 "<a class=\"u-syndication\" rel=\"syndication\" href=\"{}\">{}</a>",
                 escape_attr(url),
-                escape_text(protocol_label(*protocol))
+                escape_text(&syndication_label(*protocol, url))
             ));
         }
         out.push_str("</p>\n");
@@ -399,6 +399,52 @@ pub(crate) fn protocol_label(protocol: Protocol) -> &'static str {
         Protocol::Twtxt => "twtxt",
         Protocol::Garden => "Jardim",
         Protocol::Local => "Local",
+    }
+}
+
+/// Host de uma URL http(s) já validada: sem esquema, porta,
+/// caminho nem credenciais, em minúsculas.
+fn url_host(url: &str) -> &str {
+    let sem_esquema = url.split_once("://").map(|(_, resto)| resto).unwrap_or(url);
+    let autoridade = sem_esquema
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(sem_esquema);
+    let sem_credencial = autoridade
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(autoridade);
+    sem_credencial
+        .split(':')
+        .next()
+        .unwrap_or(sem_credencial)
+        .trim()
+}
+
+/// Rótulo do link de sindicação (SPEC-030): cópia declarada via
+/// Micropub nasce com protocolo `indie_web`, que diz como ela foi
+/// declarada, não onde está — pra ela, o rótulo é o nome do
+/// serviço dono do host da URL, ou o próprio host. Pros demais
+/// protocolos, o rótulo segue o do protocolo.
+fn syndication_label(protocol: Protocol, url: &str) -> String {
+    if protocol != Protocol::IndieWeb {
+        return protocol_label(protocol).to_string();
+    }
+    let host = url_host(url).to_ascii_lowercase();
+    let eh_ou_subdominio = |dominio: &str| {
+        host == dominio
+            || host
+                .strip_suffix(dominio)
+                .is_some_and(|prefixo| prefixo.ends_with('.'))
+    };
+    if eh_ou_subdominio("instagram.com") {
+        "Instagram".to_string()
+    } else if eh_ou_subdominio("threads.com") || eh_ou_subdominio("threads.net") {
+        "Threads".to_string()
+    } else if eh_ou_subdominio("facebook.com") {
+        "Facebook".to_string()
+    } else {
+        host
     }
 }
 
