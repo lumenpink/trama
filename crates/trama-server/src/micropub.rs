@@ -1517,11 +1517,7 @@ fn entry_source_object(entry: &UniversalEntry, com_url: bool) -> serde_json::Val
 /// recente da store já as filtra) e todas as visibilidades
 /// vivas entram. `limit` padrão 20 com teto de 100, `offset`
 /// padrão 0; a página é cortada no SQL.
-fn micropub_source_list(
-    state: &AppState,
-    limit: Option<u32>,
-    offset: Option<u32>,
-) -> Response {
+fn micropub_source_list(state: &AppState, limit: Option<u32>, offset: Option<u32>) -> Response {
     let limit = limit.unwrap_or(20).min(100);
     let offset = offset.unwrap_or(0);
     let entries = match state.store.recent_entries_page(limit, offset) {

@@ -181,11 +181,7 @@ async fn post_json(
     .await
 }
 
-async fn get_source(
-    addr: std::net::SocketAddr,
-    token: &str,
-    query: &str,
-) -> HttpResult {
+async fn get_source(addr: std::net::SocketAddr, token: &str, query: &str) -> HttpResult {
     let path = format!("/micropub?q=source{query}");
     request(addr, "GET", &path, Some(&bearer(token)), None, "").await
 }
