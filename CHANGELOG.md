@@ -18,6 +18,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   e `offset`; apagadas ficam fora e o escopo exigido segue
   `post:write`. Antes, a consulta sem URL devolvia erro
   `invalid_request`.
+- Micropub `q=source` sem URL (#87) concluído e mergeado em
+  2026-12-22.
 - Folha de estilo padrão mínima nas páginas IndieWeb (#86,
   SPEC-029): toda página emitida pelo shell do adapter (home e
   página de entrada, em todos os tenants) carrega um bloco
