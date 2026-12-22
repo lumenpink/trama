@@ -282,6 +282,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   viram Threads, `facebook.com` vira Facebook, e host
   desconhecido rotula pelo próprio host. Demais protocolos
   seguem rotulados pelo protocolo.
+- Rótulo de sindicação pelo host (#85) concluído e mergeado
+  em 2026-12-22.
 - Endereço canônico (slug) das entradas (#80, SPEC-009): a
   derivação engolia texto além da primeira frase/linha (varria a
   semente inteira até o teto de 80 caracteres) e transformava
