@@ -17,6 +17,8 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   esquema escuro por `prefers-color-scheme`. Sem nenhum
   recurso externo. Antes, as páginas saíam em HTML cru, sem
   CSS algum.
+- Folha de estilo padrão mínima (#86) concluída e mergeada
+  em 2026-12-21.
 - Verificação de código IndieAuth no authorization endpoint
   (#60, SPEC-024): o `POST /auth/authorize` ganha o segundo
   formato — corpo com `code` e sem `decision` é a **verificação
