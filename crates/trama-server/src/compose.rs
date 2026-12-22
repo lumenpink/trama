@@ -17,8 +17,8 @@ use rand::RngCore;
 use trama_adapter_activitypub::{delete_activity, entry_activity, update_activity};
 use trama_adapter_indieweb::{entry_collection, JoajuRenderer};
 use trama_core::{
-    EntryType, EntryValidator, InteractionContext, MediaAttachment, UniversalEntry, Visibility,
-    RESERVED_SLUGS,
+    EntryType, EntryValidator, InteractionContext, MediaAttachment, Protocol, SyndicationRecord,
+    SyndicationStatus, UniversalEntry, Visibility, RESERVED_SLUGS,
 };
 use trama_storage_sqlite::SqliteStore;
 
@@ -224,6 +224,13 @@ pub struct EntryDraft {
     /// extensões — o mesmo desenho do painel desde o #11.
     pub draft: bool,
     pub published_at: Option<String>,
+    /// As URLs das cópias já publicadas fora daqui, declaradas
+    /// por quem cria (a `syndication` do Micropub, #76/SPEC-028).
+    /// Fato da autora, não intenção: na criação elas viram
+    /// registros `indie_web` pela porta `record_syndication`,
+    /// porque a tabela é a única verdade do `syndicated`
+    /// (SPEC-026, D2). O painel não declara: lista vazia.
+    pub syndicated: Vec<String>,
 }
 
 /// Aplica o rascunho sobre uma entrada (nova, na criação; ou a
@@ -302,6 +309,14 @@ pub fn create_entry(
         .clone()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(now);
+    // As cópias declaradas, sem repetição e na ordem declarada:
+    // uma URL declarada duas vezes é uma cópia só (#76).
+    let mut declared: Vec<String> = Vec::new();
+    for url in &draft.syndicated {
+        if !declared.contains(url) {
+            declared.push(url.clone());
+        }
+    }
     let mut entry = UniversalEntry {
         id: random_hex("entrada"),
         slug: slug.clone(),
@@ -326,6 +341,11 @@ pub fn create_entry(
         extensions: Default::default(),
     };
     apply_draft(&mut entry, draft);
+    // Como a data, o `syndicated` declarado é fixado pela criação
+    // fora do `apply_draft` (que é também o caminho da edição):
+    // é ele que o validador confere, e são estas URLs que viram
+    // registros depois da gravação.
+    entry.syndicated = declared;
     enrich_local_media(state, &mut entry);
     entry.canonical_url = format!(
         "{}/{}/{}",
@@ -339,6 +359,24 @@ pub fn create_entry(
         .store
         .save_entry(&entry)
         .map_err(|error| CreateEntryError::Storage(error.to_string()))?;
+    // As cópias declaradas viram registros pela porta própria —
+    // a tabela é a única verdade do `syndicated` (SPEC-026, D2),
+    // o payload gravado vai sem ele. Falha aqui é falha da
+    // criação, nomeada: sucesso parcial mudo, nunca (#76).
+    for url in &entry.syndicated {
+        let record = SyndicationRecord {
+            protocol: Protocol::IndieWeb,
+            external_id: url.clone(),
+            external_cid: None,
+            public_url: Some(url.clone()),
+            status: SyndicationStatus::Published,
+            synced_at: entry.published_at.clone(),
+        };
+        state
+            .store
+            .record_syndication(&entry.id, &record)
+            .map_err(|error| CreateEntryError::Storage(error.to_string()))?;
+    }
     if is_live(&entry) {
         publish_effects(state, &entry, false);
     }

@@ -76,6 +76,22 @@ pub fn is_listable(entry: &UniversalEntry) -> bool {
     entry.visibility == Visibility::Public
 }
 
+/// Folha de estilo padrão mínima (SPEC-029, #86): embutida em
+/// toda página do shell, sem nenhum recurso externo. Vale pra
+/// todos os tenants; muda com o binário.
+const DEFAULT_CSS: &str = "\
+body { font-family: system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif; \
+max-width: 42rem; margin: 0 auto; padding: 1rem; line-height: 1.6; }
+img { max-width: 100%; height: auto; }
+article, section { margin-block: 1.5rem; }
+p { margin-block: 0.75rem; }
+.syndication { font-size: 0.875em; opacity: 0.75; }
+@media (prefers-color-scheme: dark) {
+  body { background: #16181d; color: #e8e8e8; }
+  a { color: #8ab4f8; }
+}
+";
+
 fn page_shell(
     profile: &OperatorProfile,
     title: &str,
@@ -99,6 +115,7 @@ fn page_shell(
          <link rel=\"authorization_endpoint\" href=\"{authorization_endpoint}\">\n\
          <link rel=\"token_endpoint\" href=\"{token_endpoint}\">\n\
          <link rel=\"micropub\" href=\"{micropub_endpoint}\">\n\
+         <style>\n{DEFAULT_CSS}</style>\n\
          </head>\n<body>\n{body}</body>\n</html>\n",
         escape_text(title)
     )

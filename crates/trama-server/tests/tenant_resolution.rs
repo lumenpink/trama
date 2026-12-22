@@ -76,7 +76,17 @@ fn tenant_store(handle: &str, domain: &str, password: &str) -> SqliteStore {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("trama-resolucao-{}-{}", name, std::process::id()));
+    // Único por chamada (#89): os testes desta suíte rodam em
+    // paralelo no mesmo processo e dividiam nome+pid — a fixture
+    // de um apagava o diretório que o outro estava usando.
+    static CONTADOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = CONTADOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "trama-resolucao-{}-{}-{}",
+        name,
+        std::process::id(),
+        n
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

@@ -8,6 +8,17 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Folha de estilo padrão mínima nas páginas IndieWeb (#86,
+  SPEC-029): toda página emitida pelo shell do adapter (home e
+  página de entrada, em todos os tenants) carrega um bloco
+  `<style>` embutido com a folha padrão — fonte do sistema,
+  largura máxima de leitura de 42rem centrada, `line-height`
+  confortável, imagens responsivas, sindicação discreta e
+  esquema escuro por `prefers-color-scheme`. Sem nenhum
+  recurso externo. Antes, as páginas saíam em HTML cru, sem
+  CSS algum.
+- Folha de estilo padrão mínima (#86) concluída e mergeada
+  em 2026-12-21.
 - Verificação de código IndieAuth no authorization endpoint
   (#60, SPEC-024): o `POST /auth/authorize` ganha o segundo
   formato — corpo com `code` e sem `decision` é a **verificação
@@ -236,6 +247,13 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Alterado
 
+- A esteira de CI migra da Gambi pro GitHub Actions (#81, molde
+  mocambo#99): `.github/workflows/ci.yml` é o único workflow (checks
+  como portão de merge; publish da imagem pro GHCR condicionado à
+  variável `IMAGE_PUBLISH`) e `.forgejo/workflows/` foi removido.
+  Contrato em `docs/dev/ci-github.md`. A auditoria de conformidade
+  roda em modo relatório até a norma conhecer a rota do GitHub
+  (gosplan#32) e as não conformidades pré-existentes serem sanadas.
 - O modelo universal de mensagens (UniversalEntry/UniversalReaction,
   validador e erros) sai do `trama-core` e passa a vir do crate
   **Tekó** (#71, SPEC-026), consumido com pin exato
@@ -265,6 +283,23 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   resisto a nós dois. Nunca resisti.» vira
   `eu-nao-resisto-a-nos-dois`. Endereços já publicados não mudam;
   a regra vale pra derivação nova.
+- Micropub descartava a `syndication` (#76, SPEC-028): o create
+  com `properties.syndication` devolvia `201` e criava a entrada,
+  mas a propriedade sumia — nem o `q=source` a devolvia, nem a
+  página renderizava os `u-syndication`. A escrita agora é
+  completa: o create (JSON e form) lê a propriedade e grava um
+  registro `indie_web` por URL declarada; URL não absoluta é
+  erro nomeado do validador, nunca descarte silencioso. O update
+  ganha a propriedade no vocabulário editável — `add`/`replace`/
+  `delete` governam o conjunto declarado, sem tocar nos
+  registros de pipeline — e o `q=source` emite a lista derivada.
+  No storage, a migração 10 alarga a chave de `syndications`
+  para `(entry_id, protocol, external_id)`: várias cópias do
+  mesmo protocolo por entrada, como as cópias declaradas e os
+  chunks da SPEC-006 pedem. Testes novos submetem o create como
+  um cliente real e conferem `q=source` e HTML renderizado.
+- Escrita da `syndication` pelo Micropub aprovada e mergeada em
+  2026-12-21 (PR #78).
 - Consentimento IndieAuth sem escopos (#74, SPEC-027): as caixas
   de escopo da página de consentimento eram renderizadas **fora**
   do `<form>` de decisão, então o navegador nunca as enviava no
