@@ -355,28 +355,28 @@ pub fn create_entry(
     );
     EntryValidator::validate(&entry, RESERVED_SLUGS)
         .map_err(|error| CreateEntryError::Validation(error.to_string()))?;
-    state
-        .store
-        .save_entry(&entry)
-        .map_err(|error| CreateEntryError::Storage(error.to_string()))?;
-    // As cópias declaradas viram registros pela porta própria —
+    // As cópias declaradas viram registros pela porta combinada —
     // a tabela é a única verdade do `syndicated` (SPEC-026, D2),
-    // o payload gravado vai sem ele. Falha aqui é falha da
-    // criação, nomeada: sucesso parcial mudo, nunca (#76).
-    for url in &entry.syndicated {
-        let record = SyndicationRecord {
+    // o payload gravado vai sem ele. Entrada e registros gravam
+    // numa transação só: falha de um registro é falha da criação,
+    // nomeada, e desfaz a criação inteira — sucesso parcial,
+    // nunca (#76; atomicidade no #92, SPEC-033).
+    let records: Vec<SyndicationRecord> = entry
+        .syndicated
+        .iter()
+        .map(|url| SyndicationRecord {
             protocol: Protocol::IndieWeb,
             external_id: url.clone(),
             external_cid: None,
             public_url: Some(url.clone()),
             status: SyndicationStatus::Published,
             synced_at: entry.published_at.clone(),
-        };
-        state
-            .store
-            .record_syndication(&entry.id, &record)
-            .map_err(|error| CreateEntryError::Storage(error.to_string()))?;
-    }
+        })
+        .collect();
+    state
+        .store
+        .save_entry_with_syndications(&entry, &records)
+        .map_err(|error| CreateEntryError::Storage(error.to_string()))?;
     if is_live(&entry) {
         publish_effects(state, &entry, false);
     }
