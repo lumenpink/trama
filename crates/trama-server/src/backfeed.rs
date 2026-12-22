@@ -319,7 +319,10 @@ pub async fn backfeed_submit(
                 {
                     return server_error();
                 }
-                return match state.store.restore_reaction_text(&protocol_text, id_externo) {
+                return match state
+                    .store
+                    .restore_reaction_text(&protocol_text, id_externo)
+                {
                     Ok(_) => resultado(StatusCode::OK, "restored", &atual.id),
                     Err(_) => server_error(),
                 };

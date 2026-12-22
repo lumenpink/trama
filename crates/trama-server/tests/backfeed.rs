@@ -205,7 +205,15 @@ async fn login(addr: std::net::SocketAddr) -> String {
 }
 
 async fn session_csrf(addr: std::net::SocketAddr, cookie: &str) -> String {
-    let page = request(addr, "GET", "/admin/compose", &[("Cookie", cookie)], None, "").await;
+    let page = request(
+        addr,
+        "GET",
+        "/admin/compose",
+        &[("Cookie", cookie)],
+        None,
+        "",
+    )
+    .await;
     assert_eq!(page.status, 200, "{}", page.body);
     hidden_value(&page.body, "csrf").expect("csrf de sessão no compositor")
 }
@@ -438,9 +446,7 @@ async fn escopo_errado_e_token_de_outro_tenant_sao_recusados() {
     assert_eq!(resp.status, 401, "{}", resp.body);
 
     // E nada foi gravado.
-    let records = consulta
-        .recent_reaction_records(10, None, true)
-        .unwrap();
+    let records = consulta.recent_reaction_records(10, None, true).unwrap();
     assert!(records.is_empty(), "{records:?}");
 }
 
@@ -458,10 +464,7 @@ async fn payload_invalido_e_alvo_inexistente_sao_erros_nomeados() {
 
     // Comentário sem conteúdo.
     let mut sem_conteudo = payload_comentario("");
-    sem_conteudo
-        .as_object_mut()
-        .unwrap()
-        .remove("conteudo");
+    sem_conteudo.as_object_mut().unwrap().remove("conteudo");
     let resp = post_backfeed(addr, &escrita, &sem_conteudo).await;
     assert_eq!(resp.status, 400, "{}", resp.body);
     assert_eq!(resp.json()["error"], "invalid_request");

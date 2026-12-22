@@ -8,6 +8,17 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- Backfeed fase 1: `POST /backfeed` (#77, SPEC-032, desenho
+  do #73). O coletor externo empurra reações de silo já
+  normalizadas com token de escopo novo `reactions:write`;
+  o Trama não guarda credencial de silo. Like nasce público;
+  comentário nasce **retido** e só renderiza depois que a
+  operadora aprova na caixa de reações (ação nova Aprovar).
+  Reenvio é idempotente pela chave (silo, id externo);
+  edição guarda a versão anterior do conteúdo em
+  `reaction_versions` (migração 11); remoção sinalizada é
+  soft delete e reenvio restaura. Contrato em
+  `docs/dev/backfeed.md`.
 - Micropub `q=source` sem URL lista as publicações (#87,
   SPEC-031): `GET /micropub?q=source` sem o parâmetro `url`
   devolve `{"items": [...]}` com as entradas vivas do tenant,

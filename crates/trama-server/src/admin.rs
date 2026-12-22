@@ -1401,7 +1401,12 @@ pub async fn reaction_approve(
         return crate::not_found().await;
     };
     let now = now();
-    if record.is_held() && state.store.set_reaction_held(&reaction_id, false).unwrap_or(false) {
+    if record.is_held()
+        && state
+            .store
+            .set_reaction_held(&reaction_id, false)
+            .unwrap_or(false)
+    {
         let _ = state.store.record_moderation_action(
             "approve_reaction",
             "reaction",

@@ -1079,11 +1079,7 @@ impl SqliteStore {
     /// Desfaz o soft delete (o silo desfez a remoção e o coletor
     /// reenviou a reação). Retorna `false` se não havia tombstone
     /// com essa chave.
-    pub fn restore_reaction_text(
-        &self,
-        protocol_text: &str,
-        external_id: &str,
-    ) -> Result<bool> {
+    pub fn restore_reaction_text(&self, protocol_text: &str, external_id: &str) -> Result<bool> {
         let conn = self.lock()?;
         let changed = conn
             .execute(
@@ -1115,10 +1111,7 @@ impl SqliteStore {
 
     /// As versões anteriores do conteúdo de uma reação, da mais
     /// antiga pra mais nova.
-    pub fn reaction_versions_of(
-        &self,
-        reaction_id: &str,
-    ) -> Result<Vec<ReactionVersion>> {
+    pub fn reaction_versions_of(&self, reaction_id: &str) -> Result<Vec<ReactionVersion>> {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
