@@ -94,6 +94,7 @@ mod admin;
 mod ap_delivery;
 mod ap_inbox;
 mod api_auth;
+mod backfeed;
 mod compose;
 mod fetch;
 mod indieauth;
@@ -424,6 +425,10 @@ fn router_from_registry(registry: TenantRegistry) -> Router {
             "/admin/reactions/{reaction_id}/delete",
             post(admin::reaction_delete),
         )
+        .route(
+            "/admin/reactions/{reaction_id}/approve",
+            post(admin::reaction_approve),
+        )
         .route("/admin/health", get(admin::health_page))
         .route("/admin/queue/{id}/retry", post(admin::queue_retry))
         .route("/admin/moderation", get(moderation::moderation_page))
@@ -482,6 +487,7 @@ fn router_from_registry(registry: TenantRegistry) -> Router {
                 trama_media::MAX_VIDEO_BYTES + 1024 * 1024,
             )),
         )
+        .route("/backfeed", post(backfeed::backfeed_submit))
         .route("/.well-known/webfinger", get(activitypub::webfinger))
         .route(
             "/.well-known/nodeinfo",

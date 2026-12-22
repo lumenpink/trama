@@ -26,6 +26,9 @@ pub struct InboxReaction {
     pub reaction: UniversalReaction,
     /// Excluída na origem ou pela moderação, mantida como tombstone.
     pub tombstoned: bool,
+    /// Retida na moderação (SPEC-032): gravada, mas fora da
+    /// página pública até a operadora aprovar.
+    pub held: bool,
 }
 
 /// A caixa de uma entrada: lista + contadores do conjunto filtrado.
@@ -89,6 +92,15 @@ pub fn unified_inbox(
     let mut total_live = 0;
     for record in records {
         let tombstoned = record.is_tombstoned();
+        let held = record.is_held();
+        // Retenção da moderação (SPEC-032, #77): reação retida
+        // some da leitura pública — lista e contadores — sem ter
+        // sido apagada; quem pediu `include_tombstoned` pediu a
+        // visão da operadora e a vê marcada com `held`, como o
+        // tombstone.
+        if held && !filter.include_tombstoned {
+            continue;
+        }
         // Silenciar domínio (SPEC-011, #13): reação **viva** de ator
         // de domínio silenciado some da caixa — lista e contadores —
         // sem ter sido apagada: o registro continua no storage e volta
@@ -98,7 +110,7 @@ pub fn unified_inbox(
         if !tombstoned && is_silenced(store, &record.reaction) {
             continue;
         }
-        if !tombstoned {
+        if !tombstoned && !held {
             total_live += 1;
             if let Some(slot) = counts_by_type
                 .iter_mut()
@@ -116,6 +128,7 @@ pub fn unified_inbox(
         reactions.push(InboxReaction {
             reaction: record.reaction,
             tombstoned,
+            held,
         });
     }
     Ok(UnifiedInbox {

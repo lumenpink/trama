@@ -7,7 +7,8 @@
 //! tenant errados são recusados.
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use trama_server::{router_with_fetcher, GuardedFetcher};
+use trama_identity::SessionSigner;
+use trama_server::{router_with_admin, GuardedFetcher};
 use trama_storage_sqlite::{ActorProfile, SqliteStore};
 
 const NOW: &str = "2026-12-22T12:00:00Z";
@@ -61,7 +62,10 @@ fn token(store: &SqliteStore, scopes: &[&str]) -> String {
 async fn serve(store: SqliteStore) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = router_with_fetcher(store, GuardedFetcher::new(), false);
+    // Com o assinador de sessão, o cliente admin existe — é por
+    // ele que a aprovação da moderação acontece no teste.
+    let signer = SessionSigner::from_secret(vec![9u8; 32]).unwrap();
+    let app = router_with_admin(store, GuardedFetcher::new(), false, None, Some(signer));
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });

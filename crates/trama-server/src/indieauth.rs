@@ -334,6 +334,7 @@ fn scope_description(scope: &str) -> &'static str {
         "post:write" => "publicar e editar posts",
         "media:upload" => "enviar mídia",
         "reactions:read" => "ler as reações recebidas",
+        "reactions:write" => "enviar reações de silos (backfeed)",
         _ => "",
     }
 }

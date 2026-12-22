@@ -319,13 +319,16 @@ pub struct ActorProfile {
     pub updated_at: String,
 }
 
-/// Reação com o estado de exclusão que o banco conhece: `deleted_at`
-/// preenchido é tombstone (SPEC-008). A caixa unificada usa para não
-/// esconder da operadora o que a moderação já fez.
+/// Reação com o estado que o banco conhece: `deleted_at`
+/// preenchido é tombstone (SPEC-008) e `held` é a retenção da
+/// moderação (SPEC-032: comentário de backfeed nasce retido até
+/// a operadora aprovar). A caixa unificada usa para não esconder
+/// da operadora o que a moderação já fez.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReactionRecord {
     pub reaction: UniversalReaction,
     pub deleted_at: Option<String>,
+    pub held: bool,
 }
 
 impl ReactionRecord {
@@ -334,6 +337,22 @@ impl ReactionRecord {
     pub fn is_tombstoned(&self) -> bool {
         self.deleted_at.is_some()
     }
+
+    /// Retida na moderação: gravada, mas fora da página pública
+    /// até a operadora aprovar.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+}
+
+/// Uma versão anterior do conteúdo de uma reação editada na
+/// origem (SPEC-032, D2): quando o silo edita, o conteúdo que
+/// sai guarda a versão que entra em `reaction_versions`, em
+/// ordem de registro.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReactionVersion {
+    pub content_html: Option<String>,
+    pub recorded_at: String,
 }
 
 /// Uma decisão do pipeline de ingestão no diário de auditoria
@@ -634,6 +653,27 @@ impl SqliteStore {
         load_syndications(&conn, entry_id)
     }
 
+    /// Resolução de alvo do backfeed (SPEC-032): a URL é a
+    /// canônica da entrada ou a URL de uma cópia declarada dela
+    /// (sindicação de qualquer protocolo — quem empurra conhece
+    /// a cópia no silo, não o protocolo em que ela foi
+    /// declarada). Entrada apagada não é alvo.
+    pub fn entry_id_by_syndication_url(&self, url: &str) -> Result<Option<String>> {
+        let conn = self.lock()?;
+        if let Some(entry) = load_entry(&conn, "canonical_url = ?1", params![url])? {
+            return Ok(Some(entry.id));
+        }
+        conn.query_row(
+            "SELECT s.entry_id FROM syndications s
+             JOIN entries e ON e.id = s.entry_id
+             WHERE s.external_id = ?1 AND e.deleted_at IS NULL",
+            params![url],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_err)
+    }
+
     pub fn resolve_syndication(
         &self,
         protocol: Protocol,
@@ -808,9 +848,11 @@ impl SqliteStore {
                 |row| {
                     Ok(ReactionRecord {
                         reaction: row_to_reaction(row)?,
-                        // REACTION_COLUMNS tem 14 colunas (0..=13);
-                        // deleted_at é a 15ª da consulta.
-                        deleted_at: row.get(14)?,
+                        // REACTION_COLUMNS tem 15 colunas (0..=14,
+                        // held por último); deleted_at é a 16ª da
+                        // consulta.
+                        held: row.get::<_, i64>(14)? != 0,
+                        deleted_at: row.get(15)?,
                     })
                 },
             )
@@ -866,7 +908,8 @@ impl SqliteStore {
                 |row| {
                     Ok(ReactionRecord {
                         reaction: row_to_reaction(row)?,
-                        deleted_at: row.get(14)?,
+                        held: row.get::<_, i64>(14)? != 0,
+                        deleted_at: row.get(15)?,
                     })
                 },
             )
@@ -890,12 +933,224 @@ impl SqliteStore {
             .query_row(params![id], |row| {
                 Ok(ReactionRecord {
                     reaction: row_to_reaction(row)?,
-                    deleted_at: row.get(14)?,
+                    held: row.get::<_, i64>(14)? != 0,
+                    deleted_at: row.get(15)?,
                 })
             })
             .optional()
             .map_err(map_err)?;
         Ok(record)
+    }
+
+    // ---- Backfeed (SPEC-032, #77) ----------------------------------------
+    //
+    // As reações de silo moram na mesma tabela `reactions`, mas o
+    // protocolo delas é texto livre (`backfeed:<silo>`), fora do
+    // enum do modelo — por isso esta família de métodos endereça
+    // pelo texto do protocolo, e não pelo `Protocol`.
+
+    /// A reação de backfeed pela chave (protocolo em texto,
+    /// id externo), viva ou tombstone — quem ingere precisa
+    /// enxergar o tombstone pra distinguir edição, restauração
+    /// e reenvio.
+    pub fn backfeed_reaction(
+        &self,
+        protocol_text: &str,
+        external_id: &str,
+    ) -> Result<Option<ReactionRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {REACTION_COLUMNS}, deleted_at FROM reactions
+                 WHERE protocol = ?1 AND external_id = ?2"
+            ))
+            .map_err(map_err)?;
+        let record = stmt
+            .query_row(params![protocol_text, external_id], |row| {
+                Ok(ReactionRecord {
+                    reaction: row_to_reaction(row)?,
+                    held: row.get::<_, i64>(14)? != 0,
+                    deleted_at: row.get(15)?,
+                })
+            })
+            .optional()
+            .map_err(map_err)?;
+        Ok(record)
+    }
+
+    /// Grava reação nova com o protocolo em texto e o estado de
+    /// retenção dado. A chave `(protocol, external_id)` é a da
+    /// tabela: quem chama já conferiu que não há linha com ela.
+    pub fn insert_reaction_text(
+        &self,
+        protocol_text: &str,
+        reaction: &UniversalReaction,
+        raw_payload: Option<&str>,
+        held: bool,
+    ) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO reactions (
+                 id, entry_id, protocol, external_id, reaction_type,
+                 actor_native_id, actor_name, actor_handle, actor_profile_url,
+                 actor_avatar_url, content_html, parent_reaction_id,
+                 created_at, ingested_at, raw_payload, held
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            params![
+                reaction.id,
+                reaction.entry_id,
+                protocol_text,
+                reaction.external_id,
+                reaction.reaction_type.as_str(),
+                reaction.actor.native_id,
+                reaction.actor.name,
+                reaction.actor.handle,
+                reaction.actor.profile_url,
+                reaction.actor.avatar_url,
+                reaction.content_html,
+                reaction.parent_reaction_id,
+                reaction.created_at,
+                reaction.ingested_at,
+                raw_payload,
+                i64::from(held),
+            ],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Atualiza o conteúdo exibido e o ator de uma reação
+    /// existente (edição vinda do silo), preservando id, entrada,
+    /// `created_at`, retenção e tombstone — quem orquestra é o
+    /// endpoint, que guarda a versão anterior antes de chamar.
+    pub fn update_reaction_text(
+        &self,
+        protocol_text: &str,
+        reaction: &UniversalReaction,
+        raw_payload: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE reactions SET
+                 reaction_type = ?3,
+                 actor_native_id = ?4, actor_name = ?5, actor_handle = ?6,
+                 actor_profile_url = ?7, actor_avatar_url = ?8,
+                 content_html = ?9, ingested_at = ?10,
+                 raw_payload = COALESCE(?11, raw_payload)
+             WHERE protocol = ?1 AND external_id = ?2",
+            params![
+                protocol_text,
+                reaction.external_id,
+                reaction.reaction_type.as_str(),
+                reaction.actor.native_id,
+                reaction.actor.name,
+                reaction.actor.handle,
+                reaction.actor.profile_url,
+                reaction.actor.avatar_url,
+                reaction.content_html,
+                reaction.ingested_at,
+                raw_payload,
+            ],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Soft delete pelo texto do protocolo (a remoção sinalizada
+    /// pelo coletor). Retorna `false` se não havia reação viva
+    /// com essa chave.
+    pub fn delete_reaction_text(
+        &self,
+        protocol_text: &str,
+        external_id: &str,
+        deleted_at: &str,
+    ) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE reactions SET deleted_at = ?3
+                 WHERE protocol = ?1 AND external_id = ?2 AND deleted_at IS NULL",
+                params![protocol_text, external_id, deleted_at],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    /// Desfaz o soft delete (o silo desfez a remoção e o coletor
+    /// reenviou a reação). Retorna `false` se não havia tombstone
+    /// com essa chave.
+    pub fn restore_reaction_text(
+        &self,
+        protocol_text: &str,
+        external_id: &str,
+    ) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE reactions SET deleted_at = NULL
+                 WHERE protocol = ?1 AND external_id = ?2 AND deleted_at IS NOT NULL",
+                params![protocol_text, external_id],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    /// Guarda uma versão anterior do conteúdo de uma reação
+    /// (edição na origem, D2).
+    pub fn push_reaction_version(
+        &self,
+        reaction_id: &str,
+        content_html: Option<&str>,
+        recorded_at: &str,
+    ) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO reaction_versions (reaction_id, content_html, recorded_at)
+             VALUES (?1, ?2, ?3)",
+            params![reaction_id, content_html, recorded_at],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// As versões anteriores do conteúdo de uma reação, da mais
+    /// antiga pra mais nova.
+    pub fn reaction_versions_of(
+        &self,
+        reaction_id: &str,
+    ) -> Result<Vec<ReactionVersion>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT content_html, recorded_at FROM reaction_versions
+                 WHERE reaction_id = ?1 ORDER BY id",
+            )
+            .map_err(map_err)?;
+        let versions = stmt
+            .query_map(params![reaction_id], |row| {
+                Ok(ReactionVersion {
+                    content_html: row.get(0)?,
+                    recorded_at: row.get(1)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(versions)
+    }
+
+    /// Liga/desliga a retenção de moderação de uma reação, pelo
+    /// id interno — é a primitiva do botão Aprovar da caixa.
+    /// Retorna `false` se a reação não existe.
+    pub fn set_reaction_held(&self, reaction_id: &str, held: bool) -> Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE reactions SET held = ?2 WHERE id = ?1",
+                params![reaction_id, i64::from(held)],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
     }
 
     /// Últimas decisões do diário de ingestão, mais novas primeiro — a
@@ -1986,7 +2241,7 @@ pub struct IdentityEvent {
 
 const REACTION_COLUMNS: &str = "id, entry_id, protocol, external_id, reaction_type, \
     actor_native_id, actor_name, actor_handle, actor_profile_url, \
-    actor_avatar_url, content_html, parent_reaction_id, created_at, ingested_at";
+    actor_avatar_url, content_html, parent_reaction_id, created_at, ingested_at, held";
 
 const QUEUE_COLUMNS: &str = "id, entry_id, protocol, destination, payload_json, \
     status, attempts, next_retry_at, lease_until, lease_owner, last_error, \
