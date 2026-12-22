@@ -241,7 +241,10 @@ async fn q_source_devolve_as_propriedades_do_post() {
 }
 
 #[tokio::test]
-async fn q_source_sem_url_e_erro_nomeado() {
+async fn q_source_sem_url_lista_vazia_sem_posts() {
+    // Desde o #87 (SPEC-031), `q=source` sem `url` é a lista
+    // das publicações: sem posts, a lista vem vazia — não é
+    // mais erro.
     let store = store();
     let token = indieauth_token(&store, &["post:write"]);
     let addr = serve(store).await;
@@ -255,8 +258,8 @@ async fn q_source_sem_url_e_erro_nomeado() {
         "",
     )
     .await;
-    assert_eq!(result.status, 400, "{}", result.body);
-    assert_eq!(result.json()["error"], "invalid_request");
+    assert_eq!(result.status, 200, "{}", result.body);
+    assert_eq!(result.json()["items"], serde_json::json!([]));
 }
 
 #[tokio::test]

@@ -1402,6 +1402,10 @@ pub struct MicropubQuery {
     q: Option<String>,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    offset: Option<u32>,
 }
 
 /// A representação de origem de um post (`q=source`, #42): as
@@ -1423,6 +1427,15 @@ fn micropub_source(state: &AppState, url: &str) -> Response {
         Ok(Resolved::Missing) => return post_not_found(),
         Err(response) => return response,
     };
+    Json(entry_source_object(&entry, false)).into_response()
+}
+
+/// O objeto mf2 de um post pro `q=source`: as propriedades
+/// Micropub do post vivo. Com `com_url`, entra também a
+/// propriedade `url` com a URL canônica — é o objeto da lista
+/// (#87, SPEC-031), onde cada item precisa ser endereçável
+/// pra edição; o unitário, chamado pela URL, não a repete.
+fn entry_source_object(entry: &UniversalEntry, com_url: bool) -> serde_json::Value {
     let mut properties = serde_json::Map::new();
     if let Some(title) = entry
         .title
@@ -1451,7 +1464,7 @@ fn micropub_source(state: &AppState, url: &str) -> Response {
     }
     properties.insert(
         "published".to_string(),
-        serde_json::json!([entry.published_at]),
+        serde_json::json!([entry.published_at.clone()]),
     );
     let photos: Vec<serde_json::Value> = entry
         .attachments
@@ -1485,11 +1498,47 @@ fn micropub_source(state: &AppState, url: &str) -> Response {
         "visibility".to_string(),
         serde_json::json!([entry.visibility.as_str()]),
     );
-    Json(serde_json::json!({
+    if com_url {
+        properties.insert(
+            "url".to_string(),
+            serde_json::json!([entry.canonical_url.clone()]),
+        );
+    }
+    serde_json::json!({
         "type": ["h-entry"],
         "properties": properties,
-    }))
-    .into_response()
+    })
+}
+
+/// A lista do `q=source` sem URL (#87, SPEC-031): as entradas
+/// vivas do tenant, mais recentes primeiro, cada uma no objeto
+/// do `q=source` unitário com a `url` de cada uma. É a lista
+/// de gestão de quem edita — apagadas ficam fora (a leitura
+/// recente da store já as filtra) e todas as visibilidades
+/// vivas entram. `limit` padrão 20 com teto de 100, `offset`
+/// padrão 0; a página é cortada no SQL.
+fn micropub_source_list(
+    state: &AppState,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Response {
+    let limit = limit.unwrap_or(20).min(100);
+    let offset = offset.unwrap_or(0);
+    let entries = match state.store.recent_entries_page(limit, offset) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return micropub_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "falha ao listar os posts",
+            )
+        }
+    };
+    let items: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|entry| entry_source_object(entry, true))
+        .collect();
+    Json(serde_json::json!({ "items": items })).into_response()
 }
 
 /// GET /micropub: as consultas `q=`. O `q=config` é a
@@ -1515,15 +1564,18 @@ pub async fn micropub_query(
             if let Err(response) = require_scope(&info, SCOPE_POST_WRITE) {
                 return response;
             }
-            let Some(url) = query
+            // Com `url`: o post unitário. Sem `url`: a lista das
+            // publicações recentes do tenant (#87, SPEC-031) —
+            // é como o cliente descobre o que existe pra editar.
+            match query
                 .url
                 .as_deref()
                 .map(str::trim)
                 .filter(|url| !url.is_empty())
-            else {
-                return invalid_request("parâmetro url ausente na consulta q=source");
-            };
-            micropub_source(&state, url)
+            {
+                Some(url) => micropub_source(&state, url),
+                None => micropub_source_list(&state, query.limit, query.offset),
+            }
         }
         Some("config") => {
             let mut config = serde_json::json!({

@@ -444,6 +444,32 @@ impl SqliteStore {
         Ok(entries)
     }
 
+    /// Página das entradas recentes com deslocamento, para a
+    /// lista de gestão do Micropub (`q=source` sem URL, #87):
+    /// a mesma leitura do `recent_entries` com `OFFSET` no SQL.
+    pub fn recent_entries_page(&self, limit: u32, offset: u32) -> Result<Vec<UniversalEntry>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM entries WHERE deleted_at IS NULL
+                 ORDER BY published_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+            )
+            .map_err(map_err)?;
+        let ids = stmt
+            .query_map(params![limit, offset], |row| row.get::<_, String>(0))
+            .map_err(map_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        drop(stmt);
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(entry) = load_entry(&conn, "id = ?1", params![id])? {
+                entries.push(entry);
+            }
+        }
+        Ok(entries)
+    }
+
     /// Página de entradas das visibilidades dadas, mais recentes primeiro,
     /// sem apagadas. É a consulta da outbox ActivityPub (public+unlisted)
     /// sem varrer a tabela inteira para filtrar em memória — paginação e
