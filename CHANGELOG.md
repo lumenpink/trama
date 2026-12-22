@@ -273,6 +273,15 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Corrigido
 
+- Rótulo dos links de sindicação IndieWeb (#85, SPEC-030):
+  cópias declaradas via Micropub nascem com protocolo
+  `indie_web` e renderizavam todas com o rótulo "IndieWeb"
+  ("Publicado também em: IndieWeb, IndieWeb e IndieWeb"). O
+  rótulo agora deriva do host da URL da cópia —
+  `instagram.com` vira Instagram, `threads.com`/`threads.net`
+  viram Threads, `facebook.com` vira Facebook, e host
+  desconhecido rotula pelo próprio host. Demais protocolos
+  seguem rotulados pelo protocolo.
 - Endereço canônico (slug) das entradas (#80, SPEC-009): a
   derivação engolia texto além da primeira frase/linha (varria a
   semente inteira até o teto de 80 caracteres) e transformava

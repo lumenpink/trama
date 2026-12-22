@@ -405,10 +405,7 @@ pub(crate) fn protocol_label(protocol: Protocol) -> &'static str {
 /// Host de uma URL http(s) já validada: sem esquema, porta,
 /// caminho nem credenciais, em minúsculas.
 fn url_host(url: &str) -> &str {
-    let sem_esquema = url
-        .split_once("://")
-        .map(|(_, resto)| resto)
-        .unwrap_or(url);
+    let sem_esquema = url.split_once("://").map(|(_, resto)| resto).unwrap_or(url);
     let autoridade = sem_esquema
         .split(['/', '?', '#'])
         .next()
