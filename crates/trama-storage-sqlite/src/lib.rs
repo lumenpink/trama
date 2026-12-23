@@ -2220,7 +2220,7 @@ impl SqliteStore {
     }
 
     /// Registra evento de identidade (`setup`, `key_rotation`,
-    /// `password_change`) no diário auditável.
+    /// `password_change`, `password_reset`) no diário auditável.
     pub fn record_identity_event(
         &self,
         kind: &str,

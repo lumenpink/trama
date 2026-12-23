@@ -4,8 +4,8 @@
 //! em `ps`): `TRAMA_DB`, `TRAMA_SECRETS_DIR`, `TRAMA_HANDLE`, `TRAMA_BASE_URL`,
 //! `TRAMA_DISPLAY_NAME`, `TRAMA_PASSWORD`, `TRAMA_NEW_PASSWORD`.
 //!
-//! Comandos: `setup`, `rotate-key`, `password-change`, `token-create <nome>
-//! <escopo,escopo>`, `token-list`, `token-revoke <id>`.
+//! Comandos: `setup`, `rotate-key`, `password-change`, `password-reset`,
+//! `token-create <nome> <escopo,escopo>`, `token-list`, `token-revoke <id>`.
 //!
 //! Modo condomínio (#54, SPEC-023, ADR-007): com `TRAMA_TENANTS_DIR`
 //! (ou `--tenants-dir` antes do comando), os comandos miram o
@@ -21,8 +21,9 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use trama_identity::{
-    change_password, create_api_token, create_tenant, list_api_tokens, resolve_tenant_dir,
-    revoke_api_token, rotate_ap_key, setup, tenant_handle, IdentitySetup, TenantCreate,
+    change_password, create_api_token, create_tenant, list_api_tokens, reset_password,
+    resolve_tenant_dir, revoke_api_token, rotate_ap_key, setup, tenant_handle, IdentitySetup,
+    TenantCreate,
 };
 use trama_storage_sqlite::SqliteStore;
 
@@ -235,6 +236,13 @@ fn run() -> Result<(), String> {
             .map_err(|err| err.to_string())?;
             println!("senha trocada");
         }
+        "password-reset" => {
+            // Recuperação (SPEC-023): a nova vem de TRAMA_PASSWORD,
+            // sem pedir a atual — que é justamente a que se perdeu.
+            reset_password(&store, &env("TRAMA_PASSWORD")?, &now)
+                .map_err(|err| err.to_string())?;
+            println!("senha redefinida");
+        }
         "token-create" => {
             let name = args.get(1).ok_or("uso: token-create <nome> <escopo,escopo>")?;
             let scopes: Vec<String> = args
@@ -274,7 +282,7 @@ fn run() -> Result<(), String> {
         _ => {
             return Err(
                 "uso: trama-identity [--tenants-dir <raiz>] [--tenant <domínio>] \
-                 <setup|rotate-key|password-change|token-create|token-list|token-revoke|tenant-create>"
+                 <setup|rotate-key|password-change|password-reset|token-create|token-list|token-revoke|tenant-create>"
                     .to_string(),
             )
         }
