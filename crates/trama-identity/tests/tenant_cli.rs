@@ -364,6 +364,111 @@ fn desencontros_de_configuracao_sao_erros_nomeados() {
 }
 
 #[test]
+fn password_reset_substitui_a_senha_do_tenant() {
+    let root = temp_root("reset-troca");
+    tenant_create(&root, "blau.example", "blau", "senha-da-blau-123");
+    let tenants_dir = root.to_str().unwrap();
+
+    // Sem pedir a atual: o reset só lê a nova de TRAMA_PASSWORD.
+    let out = cli(
+        &["--tenant", "blau.example", "password-reset"],
+        &[
+            ("TRAMA_TENANTS_DIR", tenants_dir),
+            ("TRAMA_PASSWORD", "senha-nova-da-blau-456"),
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("senha redefinida"), "{}", stdout(&out));
+
+    let store = SqliteStore::open(root.join("blau.example/trama.db")).unwrap();
+    assert!(trama_identity::verify_password(&store, "senha-nova-da-blau-456").unwrap());
+    assert!(!trama_identity::verify_password(&store, "senha-da-blau-123").unwrap());
+    let kinds: Vec<String> = store
+        .identity_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    assert!(kinds.contains(&"password_reset".to_string()), "{kinds:?}");
+}
+
+#[test]
+fn password_reset_define_senha_em_tenant_sem_operator_auth() {
+    let root = temp_root("reset-sem-previa");
+    // Tenant nasce sem TRAMA_PASSWORD: identidade sem senha.
+    let out = cli(
+        &["tenant-create", "blau.example"],
+        &[
+            ("TRAMA_TENANTS_DIR", root.to_str().unwrap()),
+            ("TRAMA_HANDLE", "blau"),
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let store = SqliteStore::open(root.join("blau.example/trama.db")).unwrap();
+    assert!(store.operator_password_hash().unwrap().is_none());
+    drop(store);
+
+    let out = cli(
+        &["--tenant", "blau.example", "password-reset"],
+        &[
+            ("TRAMA_TENANTS_DIR", root.to_str().unwrap()),
+            ("TRAMA_PASSWORD", "senha-estreante-789"),
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let store = SqliteStore::open(root.join("blau.example/trama.db")).unwrap();
+    assert!(trama_identity::verify_password(&store, "senha-estreante-789").unwrap());
+    let kinds: Vec<String> = store
+        .identity_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    assert!(kinds.contains(&"password_reset".to_string()), "{kinds:?}");
+}
+
+#[test]
+fn password_reset_recusa_sem_env_e_com_senha_curta() {
+    let root = temp_root("reset-recusas");
+    tenant_create(&root, "blau.example", "blau", "senha-da-blau-123");
+    let tenants_dir = root.to_str().unwrap();
+
+    // Sem TRAMA_PASSWORD: recusa nomeando a variável.
+    let out = cli(
+        &["--tenant", "blau.example", "password-reset"],
+        &[("TRAMA_TENANTS_DIR", tenants_dir)],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("TRAMA_PASSWORD"), "{}", stderr(&out));
+
+    // Senha curta: recusa nomeando o mínimo — e a senha viva não muda.
+    let out = cli(
+        &["--tenant", "blau.example", "password-reset"],
+        &[
+            ("TRAMA_TENANTS_DIR", tenants_dir),
+            ("TRAMA_PASSWORD", "curta"),
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("pelo menos 12 caracteres"),
+        "{}",
+        stderr(&out)
+    );
+
+    let store = SqliteStore::open(root.join("blau.example/trama.db")).unwrap();
+    assert!(trama_identity::verify_password(&store, "senha-da-blau-123").unwrap());
+    let kinds: Vec<String> = store
+        .identity_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    assert!(!kinds.contains(&"password_reset".to_string()), "{kinds:?}");
+}
+
+#[test]
 fn setup_no_tenant_deriva_handle_e_base_url_do_layout() {
     let root = temp_root("setup-deriva");
     tenant_create(&root, "blau.example", "blau", "senha-da-blau-123");
