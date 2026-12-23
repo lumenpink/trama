@@ -52,7 +52,7 @@ pub use authcodes::{
     AUTH_CODE_TTL_SECS,
 };
 pub use keys::ApSigner;
-pub use password::{change_password, set_initial_password, verify_password};
+pub use password::{change_password, reset_password, set_initial_password, verify_password};
 pub use session::SessionSigner;
 pub use setup::{rotate_ap_key, setup, IdentitySetup, RotationOutcome, SetupOutcome};
 pub use tenant::{create_tenant, resolve_tenant_dir, tenant_handle, CreatedTenant, TenantCreate};

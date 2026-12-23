@@ -38,7 +38,10 @@ fica fechado até `trama-identity password-change` (com
 
 Outros comandos da CLI: `rotate-key` (rotação com arquivo da chave
 antiga), `token-create <nome> <escopos>`, `token-list`,
-`token-revoke <id>`.
+`token-revoke <id>` e `password-reset` (redefine a senha sem a
+atual, lendo a nova de `TRAMA_PASSWORD` — o caminho de
+recuperação quando a senha se perdeu; registra o evento
+`password_reset` na trilha de identidade).
 
 ## 3. Subir o servidor
 
@@ -259,7 +262,7 @@ adota nem sobrescreve; domínio inválido idem, antes de tocar
 o disco.
 
 Os comandos de identidade de sempre (`setup`, `rotate-key`,
-`password-change`, `token-create`, `token-list`,
+`password-change`, `password-reset`, `token-create`, `token-list`,
 `token-revoke`) operam **num tenant** quando a raiz está
 configurada: o escolhido por `TRAMA_TENANT` (ou `--tenant`,
 antes do comando), ou o único da raiz. Com vários e nenhuma
@@ -272,6 +275,16 @@ num tenant não existe nos outros.
 export TRAMA_TENANTS_DIR=/srv/trama/tenants
 trama-identity --tenant blau.2lp.in token-create blau-cli post:write
 trama-identity --tenant trama.2lp.in token-list
+```
+
+Senha perdida se recupera com `password-reset`: redefine sem
+pedir a atual, lendo a nova de `TRAMA_PASSWORD` e registrando o
+evento `password_reset` na trilha do tenant. Na instância em
+contêiner:
+
+```sh
+docker exec -e TRAMA_PASSWORD <contêiner> \
+    trama-identity --tenant blau.2lp.in password-reset
 ```
 
 No modo tenant, o `setup` deriva o handle do `tenant.toml` e

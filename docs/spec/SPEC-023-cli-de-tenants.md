@@ -13,7 +13,7 @@ do ADR-007, decisão 7).
 ## O ponto de partida
 
 A CLI `trama-identity` (setup, rotate-key, password-change,
-token-create/list/revoke) nasceu de um domínio só: mira o alvo
+password-reset, token-create/list/revoke) nasceu de um domínio só: mira o alvo
 único nomeado por `TRAMA_DB` + `TRAMA_SECRETS_DIR`, com handle,
 base_url e senha por ambiente — segredo nunca em argumento. O
 servidor, desde a SPEC-020, já sabe mirar um tenant da raiz
@@ -85,7 +85,7 @@ SPEC-020, não uma função.)
 
 Com `TRAMA_TENANTS_DIR` (ou `--tenants-dir`) configurada, os
 comandos existentes — `setup`, `rotate-key`,
-`password-change`, `token-create`, `token-list`,
+`password-change`, `password-reset`, `token-create`, `token-list`,
 `token-revoke` — miram o tenant escolhido por
 `TRAMA_TENANT`/`--tenant`, com a semântica de seleção da
 SPEC-020:
@@ -121,6 +121,39 @@ banco e os segredos **da pasta do tenant escolhido** — token
 criado num tenant não existe no banco do outro, revogação
 idem, rotação de chave idem. Não há código de isolamento novo:
 há um alvo só por execução, como sempre houve.
+
+## O reset de senha: `password-reset` (ticket #98)
+
+Os comandos de senha formam uma escada, e cada degrau tem a
+sua exigência:
+
+- `setup` grava a senha inicial — e recusa se já houver uma.
+- `password-change` troca exigindo a atual (`TRAMA_PASSWORD` é
+  a atual, `TRAMA_NEW_PASSWORD` é a nova).
+- `password-reset` redefine **sem** exigir a atual: é o caminho
+  de recuperação quando a senha se perdeu. Sem ele, quem perde
+  a senha da operadora fica sem caminho suportado pra voltar ao
+  painel — mexer na `operator_auth` na mão não é mecanismo.
+
+O reset lê a senha nova de `TRAMA_PASSWORD` — o canal de
+sempre, nunca argumento, nunca log — e vale o mínimo de sempre
+(`MIN_PASSWORD_LEN`, 12 caracteres). Funciona com ou sem senha
+prévia: cobre a operadora que perdeu a senha e o tenant que
+nasceu sem `operator_auth`. Cada reset grava o evento de
+identidade próprio `password_reset` na trilha do tenant, pra
+auditoria distinguir reset de setup e de troca.
+
+Recusas nomeadas, antes de tocar o banco: `TRAMA_PASSWORD`
+ausente e senha curta demais. O alvo é o de sempre — o tenant
+da raiz ou o `TRAMA_DB` — resolvido pelo mesmo mecanismo dos
+outros comandos; não há caminho por fora.
+
+Uso pretendido, na instância em contêiner:
+
+```sh
+docker exec -e TRAMA_PASSWORD <contêiner> \
+    trama-identity --tenant blau.2lp.in password-reset
+```
 
 ## Adoção do layout pela instância atual
 

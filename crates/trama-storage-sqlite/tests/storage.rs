@@ -505,13 +505,13 @@ fn banco_em_arquivo_persiste_e_migra_uma_vez() {
 
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 13);
         store.save_entry(&entrada("e1", "nota")).unwrap();
     }
     {
         // Reabrir não reaplica migração nem perde dado.
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 13);
         assert!(store.entry_by_id("e1").unwrap().is_some());
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -960,13 +960,13 @@ fn migracao_12_libera_copias_de_tombstones_legados() {
             [],
         )
         .unwrap();
-        conn.execute("DELETE FROM schema_migrations WHERE version = 12", [])
+        conn.execute("DELETE FROM schema_migrations WHERE version >= 12", [])
             .unwrap();
         conn.pragma_update(None, "user_version", 11).unwrap();
     }
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 13);
         // Da apagada, só o registro de pipeline resta.
         assert_eq!(store.syndications_of("e1").unwrap(), vec![registro("e1")]);
         // A viva não foi tocada.
@@ -976,6 +976,86 @@ fn migracao_12_libera_copias_de_tombstones_legados() {
         store
             .record_syndication("e3", &declarada("https://www.instagram.com/p/DhEdk2Oj9uK/"))
             .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migracao_13_libera_o_evento_password_reset() {
+    // #98 (SPEC-023): o banco de produção está na versão 12, com
+    // o CHECK original da trilha de identidade — que recusa o
+    // kind `password_reset`. A migração 13 recria a tabela com a
+    // lista nova: ao reabrir um banco na versão 12 com eventos
+    // já registrados, os eventos sobrevivem e o kind novo passa
+    // a ser aceito.
+    let dir = std::env::temp_dir().join(format!("trama-storage-migracao13-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trama.db");
+    let _ = std::fs::remove_file(&path);
+
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        store
+            .record_identity_event("setup", None, "2026-12-16T10:00:00Z")
+            .unwrap();
+        store
+            .record_identity_event("password_change", None, "2026-12-16T10:05:00Z")
+            .unwrap();
+    }
+    {
+        // O estado legado, montado à mão: a tabela de volta ao
+        // CHECK da migração 2 e o banco de volta à versão 12.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE identity_events_old (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL CHECK (kind IN ('setup', 'key_rotation', 'password_change')),
+                detail TEXT,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO identity_events_old (id, kind, detail, created_at)
+            SELECT id, kind, detail, created_at FROM identity_events;
+            DROP TABLE identity_events;
+            ALTER TABLE identity_events_old RENAME TO identity_events;
+            DELETE FROM schema_migrations WHERE version = 13;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 12).unwrap();
+        // Na versão 12, o kind novo é recusado pelo CHECK.
+        assert!(conn
+            .execute(
+                "INSERT INTO identity_events (kind, detail, created_at)
+                 VALUES ('password_reset', NULL, '2026-12-23T10:00:00Z')",
+                [],
+            )
+            .is_err());
+    }
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 13);
+        // Os eventos antigos sobrevivem à recriação da tabela.
+        let kinds: Vec<String> = store
+            .identity_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["setup".to_string(), "password_change".to_string()]
+        );
+        // E o kind novo passa a ser aceito.
+        store
+            .record_identity_event("password_reset", None, "2026-12-23T10:00:00Z")
+            .unwrap();
+        let kinds: Vec<String> = store
+            .identity_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(kinds.len(), 3);
+        assert_eq!(kinds[2], "password_reset");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

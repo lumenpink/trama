@@ -6,8 +6,9 @@ use std::task::{Context, Poll, Waker};
 
 use trama_core::ports::{Signer, SigningAlgorithm};
 use trama_identity::{
-    authenticate_api_token, change_password, create_api_token, list_api_tokens, revoke_api_token,
-    rotate_ap_key, setup, verify_password, ApSigner, IdentitySetup, SessionSigner,
+    authenticate_api_token, change_password, create_api_token, list_api_tokens, reset_password,
+    revoke_api_token, rotate_ap_key, setup, verify_password, ApSigner, IdentitySetup,
+    SessionSigner,
 };
 use trama_storage_sqlite::SqliteStore;
 
@@ -185,6 +186,78 @@ fn senha_certa_errada_e_troca() {
     change_password(&store, PASSWORD, "nova-frase-senha-longa", NOW).unwrap();
     assert!(!verify_password(&store, PASSWORD).unwrap());
     assert!(verify_password(&store, "nova-frase-senha-longa").unwrap());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reset_define_sem_senha_previa_e_registra_evento() {
+    let dir = temp_dir("reset-sem-previa");
+    let secrets = dir.join("secrets");
+    let store = SqliteStore::open_in_memory().unwrap();
+    // Identidade nasce sem senha: não há operator_auth.
+    setup(&store, &secrets, &config(), None, NOW).unwrap();
+    assert!(store.operator_password_hash().unwrap().is_none());
+
+    reset_password(&store, "frase-senha-nova-do-reset", NOW).unwrap();
+    assert!(verify_password(&store, "frase-senha-nova-do-reset").unwrap());
+
+    // Evento próprio, distinto de setup e de troca.
+    let kinds: Vec<String> = store
+        .identity_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["setup".to_string(), "password_reset".to_string()]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reset_substitui_senha_previa_sem_pedir_a_atual() {
+    let dir = temp_dir("reset-com-previa");
+    let secrets = dir.join("secrets");
+    let store = SqliteStore::open_in_memory().unwrap();
+    setup(&store, &secrets, &config(), Some(PASSWORD), NOW).unwrap();
+
+    // A assinatura nem recebe a atual: reset não é troca.
+    reset_password(&store, "outra-frase-senha-do-reset", NOW).unwrap();
+    assert!(!verify_password(&store, PASSWORD).unwrap());
+    assert!(verify_password(&store, "outra-frase-senha-do-reset").unwrap());
+
+    let kinds: Vec<String> = store
+        .identity_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    assert!(kinds.contains(&"password_reset".to_string()), "{kinds:?}");
+    assert!(!kinds.contains(&"password_change".to_string()), "{kinds:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reset_recusa_senha_curta_e_nao_toca_o_banco() {
+    let dir = temp_dir("reset-curta");
+    let secrets = dir.join("secrets");
+    let store = SqliteStore::open_in_memory().unwrap();
+    setup(&store, &secrets, &config(), Some(PASSWORD), NOW).unwrap();
+
+    assert!(reset_password(&store, "curta", NOW).is_err());
+    // A senha viva segue a mesma e nenhum evento de reset nasceu.
+    assert!(verify_password(&store, PASSWORD).unwrap());
+    let kinds: Vec<String> = store
+        .identity_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    assert!(!kinds.contains(&"password_reset".to_string()), "{kinds:?}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

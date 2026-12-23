@@ -8,6 +8,13 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
 
 ### Adicionado
 
+- `trama-identity password-reset` (#98, SPEC-023): redefine a
+  senha da operadora **sem exigir a atual**, lendo a nova de
+  `TRAMA_PASSWORD` (mínimo de 12 caracteres) — o caminho de
+  recuperação quando a senha se perdeu. Vale com ou sem senha
+  prévia, mira o tenant pelo mecanismo de sempre e registra o
+  evento próprio `password_reset` na trilha de identidade
+  (migração 13 libera o kind novo no CHECK da tabela).
 - Backfeed fase 1: `POST /backfeed` (#77, SPEC-032, desenho
   do #73). O coletor externo empurra reações de silo já
   normalizadas com token de escopo novo `reactions:write`;

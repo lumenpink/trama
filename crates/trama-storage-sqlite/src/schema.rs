@@ -46,6 +46,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_10,
     MIGRATION_11,
     MIGRATION_12,
+    MIGRATION_13,
 ];
 
 /// Backfeed (ticket #77, SPEC-032): as reações de silo moram na
@@ -120,6 +121,25 @@ const MIGRATION_12: &str = r#"
 DELETE FROM syndications
 WHERE protocol = 'indie_web'
   AND entry_id IN (SELECT id FROM entries WHERE deleted_at IS NOT NULL);
+"#;
+
+/// Evento `password_reset` na trilha de identidade (ticket
+/// #98, SPEC-023): o reset de senha grava um kind próprio, pra
+/// auditoria distinguir reset de setup e de troca — mas o CHECK
+/// da migração 2 só conhecia os três kinds originais. CHECK não
+/// se altera no SQLite: a tabela é recriada com a lista nova,
+/// copiando os eventos, como nas migrações 10/11.
+const MIGRATION_13: &str = r#"
+CREATE TABLE identity_events_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('setup', 'key_rotation', 'password_change', 'password_reset')),
+    detail TEXT,
+    created_at TEXT NOT NULL
+);
+INSERT INTO identity_events_new (id, kind, detail, created_at)
+SELECT id, kind, detail, created_at FROM identity_events ORDER BY id;
+DROP TABLE identity_events;
+ALTER TABLE identity_events_new RENAME TO identity_events;
 "#;
 
 /// Escrita da `syndication` pelo Micropub (ticket #76, SPEC-028):

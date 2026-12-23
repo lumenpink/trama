@@ -59,3 +59,15 @@ pub fn change_password(store: &SqliteStore, current: &str, new: &str, now: &str)
     store.record_identity_event("password_change", None, now)?;
     Ok(())
 }
+
+/// Redefine a senha sem exigir a atual (ticket #98, SPEC-023):
+/// é o caminho de recuperação quando a senha se perdeu. Vale
+/// com ou sem senha prévia — o save é upsert — e grava o evento
+/// próprio `password_reset`, pra auditoria distinguir reset de
+/// setup e de troca. O mínimo de tamanho é o de sempre, cobrado
+/// em [`hash_password`] antes de tocar o banco.
+pub fn reset_password(store: &SqliteStore, new: &str, now: &str) -> Result<()> {
+    store.save_operator_password_hash(&hash_password(new)?, now)?;
+    store.record_identity_event("password_reset", None, now)?;
+    Ok(())
+}
