@@ -378,7 +378,11 @@ fn password_reset_substitui_a_senha_do_tenant() {
         ],
     );
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stdout(&out).contains("senha redefinida"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("senha redefinida"),
+        "{}",
+        stdout(&out)
+    );
 
     let store = SqliteStore::open(root.join("blau.example/trama.db")).unwrap();
     assert!(trama_identity::verify_password(&store, "senha-nova-da-blau-456").unwrap());

@@ -7,7 +7,8 @@ use std::task::{Context, Poll, Waker};
 use trama_core::ports::{Signer, SigningAlgorithm};
 use trama_identity::{
     authenticate_api_token, change_password, create_api_token, list_api_tokens, reset_password,
-    revoke_api_token, rotate_ap_key, setup, verify_password, ApSigner, IdentitySetup, SessionSigner,
+    revoke_api_token, rotate_ap_key, setup, verify_password, ApSigner, IdentitySetup,
+    SessionSigner,
 };
 use trama_storage_sqlite::SqliteStore;
 
