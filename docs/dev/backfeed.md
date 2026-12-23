@@ -37,6 +37,7 @@ não autentica aqui.
 | `tipo` | sim¹ | `like` ou `comment`. |
 | `autor.nome` | sim¹ | Nome de exibição do autor no silo. |
 | `autor.url` | sim¹ | URL http(s) do perfil do autor no silo. |
+| `autor.foto` | não | URL http(s) da foto de perfil do autor — a **cópia local** hospedada na mídia do Trama, nunca a URL do CDN do silo (assinada, expira). É o `u-photo` do h-card do autor (SPEC-034). |
 | `conteudo` | em `comment` | Texto puro do comentário. Ignorado em `like`. |
 | `publicado_em` | sim¹ | Quando a reação aconteceu no silo, RFC 3339. |
 | `id_externo` | sim | Id da reação no silo. É a chave de deduplicação, junto de `fonte`. |
@@ -62,6 +63,12 @@ são exigidos; os demais são ignorados.
 - O autor exibido é sempre o perfil do silo; o comentário
   aprovado renderiza com link pro `url_origem` (ou pro
   `alvo`, sem `url_origem`).
+- **Ator canônico** (SPEC-034): o autor é um objeto único por
+  (`fonte`, `autor.url`) — nome, link e foto. Reenvio com nome
+  ou foto novos atualiza o ator e **todas** as reações dele
+  passam a exibir a identidade atual, inclusive as antigas.
+  Reenvio **sem** `autor.foto` não apaga a foto que o ator já
+  tem; só atualiza quando o campo vem.
 
 ## Respostas
 
