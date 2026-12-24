@@ -94,3 +94,14 @@ com qualquer URL do payload.
 - Coleta recorrente e a coleta em si (ato do coletor externo).
 - Fusão de identidades entre silos.
 - Busca server-side de foto em URL de silo.
+
+## Validação (2026-12-24)
+
+- Suíte completa: 300 testes verdes (297 anteriores + 3 de
+  mudança de campo único acrescentados na fase de mutação).
+- Mutação restrita ao diff: 11 mutantes, **10 pegos, 1
+  inviável, 0 escapando**. A primeira rodada deixou escapar os
+  três `||`→`&&` da detecção de mudança; os testes de mudança
+  de campo único (só foto, só nome, só URL do perfil) os pegam.
+- Higiene: `cargo fmt --check` e `clippy --all-targets
+  -D warnings` limpos.
