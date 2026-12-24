@@ -55,6 +55,8 @@ pub struct BackfeedPayload {
 pub struct BackfeedAuthor {
     nome: String,
     url: String,
+    #[serde(default)]
+    foto: Option<String>,
 }
 
 fn backfeed_error(status: StatusCode, error: &str, description: &str) -> Response {
@@ -220,6 +222,18 @@ pub async fn backfeed_submit(
     let Some(autor_url) = http_url(&autor.url) else {
         return invalid_request("autor.url não é uma URL http(s)");
     };
+    let foto = match autor
+        .foto
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => match http_url(value) {
+            Some(url) => Some(url.to_string()),
+            None => return invalid_request("autor.foto não é uma URL http(s)"),
+        },
+        None => None,
+    };
     let Some(publicado_em) = payload
         .publicado_em
         .as_deref()
@@ -250,12 +264,22 @@ pub async fn backfeed_submit(
         }
     };
 
+    // Ator canônico (SPEC-034): a foto que o payload não traz é
+    // a que o ator já tem — reenvio sem foto não apaga a que
+    // existe. Nome e foto novos, quando vêm, propagam pra
+    // todas as reações do ator depois da gravação.
+    let known_avatar = match state.store.backfeed_actor_state(&protocol_text, autor_url) {
+        Ok(actor_state) => actor_state.and_then(|known| known.avatar_url),
+        Err(_) => return server_error(),
+    };
+    let avatar_url = foto.or(known_avatar);
+
     let actor = ReactionActor {
         native_id: Some(autor_url.to_string()),
         name: Some(nome.to_string()),
         handle: None,
         profile_url: Some(autor_url.to_string()),
-        avatar_url: None,
+        avatar_url: avatar_url.clone(),
     };
 
     match existing {
@@ -278,7 +302,22 @@ pub async fn backfeed_submit(
                 .store
                 .insert_reaction_text(&protocol_text, &reaction, Some(&body), held)
             {
-                Ok(()) => resultado(StatusCode::CREATED, "stored", &reaction.id),
+                Ok(()) => {
+                    if state
+                        .store
+                        .propagate_backfeed_actor(
+                            &protocol_text,
+                            autor_url,
+                            Some(nome),
+                            Some(autor_url),
+                            avatar_url.as_deref(),
+                        )
+                        .is_err()
+                    {
+                        return server_error();
+                    }
+                    resultado(StatusCode::CREATED, "stored", &reaction.id)
+                }
                 Err(_) => server_error(),
             }
         }
@@ -287,7 +326,8 @@ pub async fn backfeed_submit(
             let mudou = atual.content_html != content_html
                 || atual.reaction_type != reaction_type
                 || atual.actor.name.as_deref() != Some(nome)
-                || atual.actor.profile_url.as_deref() != Some(autor_url);
+                || atual.actor.profile_url.as_deref() != Some(autor_url)
+                || atual.actor.avatar_url.as_deref() != avatar_url.as_deref();
             let reaction = UniversalReaction {
                 id: atual.id.clone(),
                 entry_id: atual.entry_id.clone(),
@@ -319,6 +359,19 @@ pub async fn backfeed_submit(
                 {
                     return server_error();
                 }
+                if state
+                    .store
+                    .propagate_backfeed_actor(
+                        &protocol_text,
+                        autor_url,
+                        Some(nome),
+                        Some(autor_url),
+                        avatar_url.as_deref(),
+                    )
+                    .is_err()
+                {
+                    return server_error();
+                }
                 return match state
                     .store
                     .restore_reaction_text(&protocol_text, id_externo)
@@ -345,7 +398,22 @@ pub async fn backfeed_submit(
                 .store
                 .update_reaction_text(&protocol_text, &reaction, Some(&body))
             {
-                Ok(()) => resultado(StatusCode::OK, "updated", &atual.id),
+                Ok(()) => {
+                    if state
+                        .store
+                        .propagate_backfeed_actor(
+                            &protocol_text,
+                            autor_url,
+                            Some(nome),
+                            Some(autor_url),
+                            avatar_url.as_deref(),
+                        )
+                        .is_err()
+                    {
+                        return server_error();
+                    }
+                    resultado(StatusCode::OK, "updated", &atual.id)
+                }
                 Err(_) => server_error(),
             }
         }

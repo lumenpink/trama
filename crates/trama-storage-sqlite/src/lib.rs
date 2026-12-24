@@ -319,6 +319,15 @@ pub struct ActorProfile {
     pub updated_at: String,
 }
 
+/// Estado de exibição do ator de backfeed (SPEC-034): nome,
+/// URL de perfil e avatar como o Trama os conhece agora.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackfeedActorState {
+    pub name: Option<String>,
+    pub profile_url: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
 /// Reação com o estado que o banco conhece: `deleted_at`
 /// preenchido é tombstone (SPEC-008) e `held` é a retenção da
 /// moderação (SPEC-032: comentário de backfeed nasce retido até
@@ -1014,6 +1023,61 @@ impl SqliteStore {
             .optional()
             .map_err(map_err)?;
         Ok(record)
+    }
+
+    /// Estado conhecido do ator `(protocol, actor_native_id)`:
+    /// a linha mais recentemente ingerida dele (SPEC-034). É a
+    /// base do merge do ator canônico: o que o payload não
+    /// traz, o ator já conhecido fornece.
+    pub fn backfeed_actor_state(
+        &self,
+        protocol_text: &str,
+        native_id: &str,
+    ) -> Result<Option<BackfeedActorState>> {
+        let conn = self.lock()?;
+        let state = conn
+            .query_row(
+                "SELECT actor_name, actor_profile_url, actor_avatar_url
+                 FROM reactions
+                 WHERE protocol = ?1 AND actor_native_id = ?2
+                 ORDER BY ingested_at DESC, rowid DESC
+                 LIMIT 1",
+                params![protocol_text, native_id],
+                |row| {
+                    Ok(BackfeedActorState {
+                        name: row.get(0)?,
+                        profile_url: row.get(1)?,
+                        avatar_url: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(map_err)?;
+        Ok(state)
+    }
+
+    /// Propaga o estado do ator pra todas as reações dele
+    /// (SPEC-034): o ator é um objeto canônico por
+    /// `(protocol, actor_native_id)`, então nome, perfil e
+    /// avatar são os mesmos em todas as linhas dele — a
+    /// identidade atual vale pras reações antigas também.
+    pub fn propagate_backfeed_actor(
+        &self,
+        protocol_text: &str,
+        native_id: &str,
+        name: Option<&str>,
+        profile_url: Option<&str>,
+        avatar_url: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE reactions
+             SET actor_name = ?3, actor_profile_url = ?4, actor_avatar_url = ?5
+             WHERE protocol = ?1 AND actor_native_id = ?2",
+            params![protocol_text, native_id, name, profile_url, avatar_url],
+        )
+        .map_err(map_err)?;
+        Ok(())
     }
 
     /// Grava reação nova com o protocolo em texto e o estado de

@@ -476,3 +476,195 @@ async fn payload_invalido_e_alvo_inexistente_sao_erros_nomeados() {
     assert_eq!(resp.status, 404, "{}", resp.body);
     assert_eq!(resp.json()["error"], "not_found");
 }
+
+// ---------- SPEC-034: foto do autor e ator canônico ----------
+
+const FOTO_A: &str = "https://lumen.pink/media/foto-a.jpg";
+const FOTO_B: &str = "https://lumen.pink/media/foto-b.jpg";
+
+fn payload_like_com_foto(foto: &str) -> serde_json::Value {
+    let mut p = payload_like();
+    p["autor"]["foto"] = serde_json::json!(foto);
+    p
+}
+
+#[tokio::test]
+async fn like_com_foto_renderiza_o_avatar() {
+    let (addr, _consulta, canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(FOTO_A)).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    let html = pagina_da_entrada(addr, &canonical).await;
+    assert!(
+        html.contains(&format!("<img class=\"u-photo\" src=\"{FOTO_A}\"")),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn foto_invalida_e_erro_nomeado() {
+    let (addr, _consulta, _canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    for foto_ruim in ["não-é-url", "ftp://exemplo.com/foto.jpg"] {
+        let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(foto_ruim)).await;
+        assert_eq!(resp.status, 400, "{foto_ruim}: {}", resp.body);
+        assert_eq!(resp.json()["error"], "invalid_request", "{}", resp.body);
+    }
+}
+
+#[tokio::test]
+async fn reenvio_sem_foto_preserva_a_foto_do_ator() {
+    let (addr, _consulta, canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(FOTO_A)).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    // Reenvio idêntico, mas sem o campo foto: não apaga a foto.
+    let resp = post_backfeed(addr, &reacoes, &payload_like()).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["status"], "noop", "{}", resp.body);
+
+    let html = pagina_da_entrada(addr, &canonical).await;
+    assert!(html.contains(FOTO_A), "{html}");
+}
+
+/// Cria uma segunda entrada (sem syndication) e devolve a URL
+/// canônica dela — o `alvo` do backfeed aceita a canônica.
+async fn cria_segunda_entrada(addr: std::net::SocketAddr, token: &str) -> String {
+    let created = request(
+        addr,
+        "POST",
+        "/micropub",
+        &[("Authorization", &bearer(token))],
+        Some("application/json"),
+        &serde_json::json!({
+            "type": ["h-entry"],
+            "properties": { "content": ["Outra foto do Nemo."] }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    created.header("Location").unwrap().to_string()
+}
+
+#[tokio::test]
+async fn foto_e_nome_novos_propagam_pra_todas_as_reacoes_do_ator() {
+    let store = store_com_senha();
+    let _consulta = store.clone();
+    let escrita = token(&store, &["post:write"]);
+    let reacoes = token(&store, &["reactions:write"]);
+    let addr = serve(store).await;
+    let entrada1 = cria_entrada_do_nemo(addr, &escrita).await;
+    let entrada2 = cria_segunda_entrada(addr, &escrita).await;
+
+    // Maria curte a entrada 1 com a foto A e o nome curto.
+    let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(FOTO_A)).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    // Na entrada 2, a mesma Maria (mesmo perfil) aparece com a
+    // foto B e o nome completo: o ator atualiza, e a entrada 1
+    // passa a exibir a identidade nova.
+    let mut p2 = payload_like();
+    p2["alvo"] = serde_json::json!(entrada2);
+    p2["id_externo"] = serde_json::json!("like-0002");
+    p2["autor"]["nome"] = serde_json::json!("Maria Silva");
+    p2["autor"]["foto"] = serde_json::json!(FOTO_B);
+    let resp = post_backfeed(addr, &reacoes, &p2).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    let html1 = pagina_da_entrada(addr, &entrada1).await;
+    assert!(html1.contains("Maria Silva"), "{html1}");
+    assert!(html1.contains(FOTO_B), "{html1}");
+    assert!(!html1.contains(FOTO_A), "{html1}");
+}
+
+#[tokio::test]
+async fn atores_de_silos_diferentes_nao_se_misturam() {
+    let store = store_com_senha();
+    let _consulta = store.clone();
+    let escrita = token(&store, &["post:write"]);
+    let reacoes = token(&store, &["reactions:write"]);
+    let addr = serve(store).await;
+    let entrada1 = cria_entrada_do_nemo(addr, &escrita).await;
+    let entrada2 = cria_segunda_entrada(addr, &escrita).await;
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(FOTO_A)).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    // Mesmo perfil, outro silo (threads): é outro ator.
+    let mut p2 = payload_like();
+    p2["alvo"] = serde_json::json!(entrada2);
+    p2["fonte"] = serde_json::json!("threads");
+    p2["id_externo"] = serde_json::json!("like-0002");
+    p2["autor"]["nome"] = serde_json::json!("Maria Threads");
+    p2["autor"]["foto"] = serde_json::json!(FOTO_B);
+    let resp = post_backfeed(addr, &reacoes, &p2).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    let html1 = pagina_da_entrada(addr, &entrada1).await;
+    assert!(html1.contains(FOTO_A), "{html1}");
+    assert!(!html1.contains(FOTO_B), "{html1}");
+    assert!(!html1.contains("Maria Threads"), "{html1}");
+}
+
+#[tokio::test]
+async fn reenvio_so_com_foto_nova_e_edicao() {
+    let (addr, _consulta, canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(FOTO_A)).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    // Só a foto mudou: é edição, não noop.
+    let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(FOTO_B)).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["status"], "updated", "{}", resp.body);
+
+    let html = pagina_da_entrada(addr, &canonical).await;
+    assert!(html.contains(FOTO_B), "{html}");
+    assert!(!html.contains(FOTO_A), "{html}");
+}
+
+#[tokio::test]
+async fn reenvio_so_com_nome_novo_e_edicao() {
+    let (addr, _consulta, canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like()).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    let mut p = payload_like();
+    p["autor"]["nome"] = serde_json::json!("Maria Silva");
+    let resp = post_backfeed(addr, &reacoes, &p).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["status"], "updated", "{}", resp.body);
+
+    let html = pagina_da_entrada(addr, &canonical).await;
+    assert!(html.contains("Maria Silva"), "{html}");
+}
+
+#[tokio::test]
+async fn reenvio_so_com_url_do_perfil_nova_e_edicao() {
+    let (addr, _consulta, canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like()).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    let mut p = payload_like();
+    p["autor"]["url"] = serde_json::json!("https://www.instagram.com/maria.silva");
+    let resp = post_backfeed(addr, &reacoes, &p).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["status"], "updated", "{}", resp.body);
+
+    let html = pagina_da_entrada(addr, &canonical).await;
+    assert!(
+        html.contains("https://www.instagram.com/maria.silva"),
+        "{html}"
+    );
+}
