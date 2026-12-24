@@ -555,7 +555,7 @@ async fn cria_segunda_entrada(addr: std::net::SocketAddr, token: &str) -> String
 #[tokio::test]
 async fn foto_e_nome_novos_propagam_pra_todas_as_reacoes_do_ator() {
     let store = store_com_senha();
-    let consulta = store.clone();
+    let _consulta = store.clone();
     let escrita = token(&store, &["post:write"]);
     let reacoes = token(&store, &["reactions:write"]);
     let addr = serve(store).await;
@@ -586,7 +586,7 @@ async fn foto_e_nome_novos_propagam_pra_todas_as_reacoes_do_ator() {
 #[tokio::test]
 async fn atores_de_silos_diferentes_nao_se_misturam() {
     let store = store_com_senha();
-    let consulta = store.clone();
+    let _consulta = store.clone();
     let escrita = token(&store, &["post:write"]);
     let reacoes = token(&store, &["reactions:write"]);
     let addr = serve(store).await;
