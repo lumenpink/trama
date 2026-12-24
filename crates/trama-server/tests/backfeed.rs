@@ -611,3 +611,60 @@ async fn atores_de_silos_diferentes_nao_se_misturam() {
     assert!(!html1.contains(FOTO_B), "{html1}");
     assert!(!html1.contains("Maria Threads"), "{html1}");
 }
+
+#[tokio::test]
+async fn reenvio_so_com_foto_nova_e_edicao() {
+    let (addr, _consulta, canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(FOTO_A)).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    // Só a foto mudou: é edição, não noop.
+    let resp = post_backfeed(addr, &reacoes, &payload_like_com_foto(FOTO_B)).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["status"], "updated", "{}", resp.body);
+
+    let html = pagina_da_entrada(addr, &canonical).await;
+    assert!(html.contains(FOTO_B), "{html}");
+    assert!(!html.contains(FOTO_A), "{html}");
+}
+
+#[tokio::test]
+async fn reenvio_so_com_nome_novo_e_edicao() {
+    let (addr, _consulta, canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like()).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    let mut p = payload_like();
+    p["autor"]["nome"] = serde_json::json!("Maria Silva");
+    let resp = post_backfeed(addr, &reacoes, &p).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["status"], "updated", "{}", resp.body);
+
+    let html = pagina_da_entrada(addr, &canonical).await;
+    assert!(html.contains("Maria Silva"), "{html}");
+}
+
+#[tokio::test]
+async fn reenvio_so_com_url_do_perfil_nova_e_edicao() {
+    let (addr, _consulta, canonical) = cenario().await;
+    let reacoes = token(&_consulta, &["reactions:write"]);
+
+    let resp = post_backfeed(addr, &reacoes, &payload_like()).await;
+    assert_eq!(resp.status, 201, "{}", resp.body);
+
+    let mut p = payload_like();
+    p["autor"]["url"] = serde_json::json!("https://www.instagram.com/maria.silva");
+    let resp = post_backfeed(addr, &reacoes, &p).await;
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["status"], "updated", "{}", resp.body);
+
+    let html = pagina_da_entrada(addr, &canonical).await;
+    assert!(
+        html.contains("https://www.instagram.com/maria.silva"),
+        "{html}"
+    );
+}
