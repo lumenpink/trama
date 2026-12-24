@@ -15,6 +15,12 @@ Todas as mudanças relevantes deste projeto serão registradas aqui, no formato
   prévia, mira o tenant pelo mecanismo de sempre e registra o
   evento próprio `password_reset` na trilha de identidade
   (migração 13 libera o kind novo no CHECK da tabela).
+- Backfeed: foto do autor e ator canônico (#100, SPEC-034).
+  `autor.foto` opcional no `POST /backfeed` (o `u-photo` do
+  h-card), validada como URL http(s); o ator é um objeto único
+  por (silo, perfil) — nome e foto novos propagam pra todas as
+  reações dele, e reenvio sem foto não apaga a que ele já tem.
+
 - Backfeed fase 1: `POST /backfeed` (#77, SPEC-032, desenho
   do #73). O coletor externo empurra reações de silo já
   normalizadas com token de escopo novo `reactions:write`;
